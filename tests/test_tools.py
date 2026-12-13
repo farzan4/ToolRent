@@ -1,0 +1,150 @@
+import sqlite3
+
+import pytest
+
+from toolrent.db import init_db
+from toolrent.tools import (
+    create_tool,
+    delete_tool,
+    get_tool,
+    search_tools_within_radius,
+    update_tool,
+)
+
+
+def seed_user(db_path, *, name="Alex Rivera", email="alex@example.com"):
+    with sqlite3.connect(db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO users (name, email) VALUES (?, ?)",
+            (name, email),
+        )
+        return cur.lastrowid
+
+
+def test_create_and_get_tool(tmp_path):
+    db_path = tmp_path / "toolrent.db"
+    init_db(db_path)
+    owner_id = seed_user(db_path)
+
+    created = create_tool(
+        db_path,
+        owner_id=owner_id,
+        title="Rotary Hammer Drill",
+        category="Power Tools",
+        latitude=33.7592,
+        longitude=-117.9973,
+        description="SDS-plus corded hammer drill",
+    )
+
+    assert created["id"] is not None
+    assert created["owner_id"] == owner_id
+    assert created["title"] == "Rotary Hammer Drill"
+    assert created["category"] == "Power Tools"
+    assert created["latitude"] == pytest.approx(33.7592)
+    assert created["longitude"] == pytest.approx(-117.9973)
+    assert created["description"] == "SDS-plus corded hammer drill"
+
+    fetched = get_tool(db_path, created["id"])
+    assert fetched is not None
+    assert fetched["id"] == created["id"]
+    assert fetched["title"] == "Rotary Hammer Drill"
+
+
+def test_get_missing_tool_returns_none(tmp_path):
+    db_path = tmp_path / "toolrent.db"
+    init_db(db_path)
+
+    assert get_tool(db_path, 9999) is None
+
+
+def test_create_tool_rejects_unknown_owner(tmp_path):
+    db_path = tmp_path / "toolrent.db"
+    init_db(db_path)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        create_tool(
+            db_path,
+            owner_id=999,
+            title="Angle Grinder",
+            category="Power Tools",
+            latitude=33.7592,
+            longitude=-117.9973,
+        )
+
+
+def test_update_and_delete_tool(tmp_path):
+    db_path = tmp_path / "toolrent.db"
+    init_db(db_path)
+    owner_id = seed_user(db_path)
+
+    tool = create_tool(
+        db_path,
+        owner_id=owner_id,
+        title="Tile Saw",
+        category="Saws",
+        latitude=33.7592,
+        longitude=-117.9973,
+        description="Wet tile saw",
+    )
+
+    updated = update_tool(
+        db_path,
+        tool["id"],
+        title="7-inch Wet Tile Saw",
+        description="Includes diamond blade",
+    )
+    assert updated is not None
+    assert updated["title"] == "7-inch Wet Tile Saw"
+    assert updated["description"] == "Includes diamond blade"
+    assert updated["category"] == "Saws"
+
+    assert delete_tool(db_path, tool["id"]) is True
+    assert get_tool(db_path, tool["id"]) is None
+    assert delete_tool(db_path, tool["id"]) is False
+
+
+def test_search_tools_within_radius_filters_and_sorts_by_distance(tmp_path):
+    db_path = tmp_path / "toolrent.db"
+    init_db(db_path)
+    owner_id = seed_user(db_path)
+
+    # Origin: Westminster, CA
+    origin_lat, origin_lon = 33.7592, -117.9973
+
+    near_tool = create_tool(
+        db_path,
+        owner_id=owner_id,
+        title="Pressure Washer",
+        category="Cleaning",
+        latitude=33.7879,
+        longitude=-118.0267,
+    )
+    mid_tool = create_tool(
+        db_path,
+        owner_id=owner_id,
+        title="Concrete Mixer",
+        category="Concrete",
+        latitude=33.8366,
+        longitude=-117.9143,
+    )
+    far_tool = create_tool(
+        db_path,
+        owner_id=owner_id,
+        title="Miter Saw",
+        category="Saws",
+        latitude=34.0522,
+        longitude=-118.2437,
+    )
+
+    within_15km = search_tools_within_radius(
+        db_path,
+        latitude=origin_lat,
+        longitude=origin_lon,
+        radius_km=15.0,
+    )
+    ids = [item["id"] for item in within_15km]
+
+    assert near_tool["id"] in ids
+    assert mid_tool["id"] in ids
+    assert far_tool["id"] not in ids
+    assert ids.index(near_tool["id"]) < ids.index(mid_tool["id"])
