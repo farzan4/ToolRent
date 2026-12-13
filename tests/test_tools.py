@@ -148,3 +148,80 @@ def test_search_tools_within_radius_filters_and_sorts_by_distance(tmp_path):
     assert mid_tool["id"] in ids
     assert far_tool["id"] not in ids
     assert ids.index(near_tool["id"]) < ids.index(mid_tool["id"])
+def test_search_tools_edge_cases_and_category_filter(tmp_path):
+    db_path = tmp_path / "toolrent.db"
+    init_db(db_path)
+    owner_id = seed_user(db_path, name="Spatial Tester", email="spatial@example.com")
+
+    origin_lat, origin_lon = 33.7592, -117.9973
+    exact_tool = create_tool(
+        db_path,
+        owner_id=owner_id,
+        title="Laser Level",
+        category="Measuring",
+        latitude=origin_lat,
+        longitude=origin_lon,
+    )
+    saw_tool = create_tool(
+        db_path,
+        owner_id=owner_id,
+        title="Circular Saw",
+        category="Saws",
+        latitude=33.7650,
+        longitude=-117.9973,
+    )
+
+    zero_radius = search_tools_within_radius(
+        db_path,
+        latitude=origin_lat,
+        longitude=origin_lon,
+        radius_km=0.0,
+    )
+    assert [t["id"] for t in zero_radius] == [exact_tool["id"]]
+
+    saws_only = search_tools_within_radius(
+        db_path,
+        latitude=origin_lat,
+        longitude=origin_lon,
+        radius_km=10.0,
+        category="Saws",
+    )
+    assert [t["id"] for t in saws_only] == [saw_tool["id"]]
+
+    with pytest.raises(ValueError):
+        search_tools_within_radius(
+            db_path,
+            latitude=origin_lat,
+            longitude=origin_lon,
+            radius_km=-1.0,
+        )
+
+
+def test_search_tools_benchmark_latency(tmp_path):
+    import time
+
+    db_path = tmp_path / "toolrent_bench.db"
+    init_db(db_path)
+    owner_id = seed_user(db_path, name="Bench Owner", email="bench@example.com")
+
+    for i in range(250):
+        create_tool(
+            db_path,
+            owner_id=owner_id,
+            title=f"Tool {i}",
+            category="Power Tools" if i % 2 == 0 else "Hand Tools",
+            latitude=33.70 + (i % 25) * 0.01,
+            longitude=-118.10 + (i // 25) * 0.01,
+        )
+
+    start = time.perf_counter()
+    results = search_tools_within_radius(
+        db_path,
+        latitude=33.7592,
+        longitude=-117.9973,
+        radius_km=15.0,
+    )
+    elapsed_ms = (time.perf_counter() - start) * 1000.0
+
+    assert len(results) > 0
+    assert elapsed_ms < 500.0
