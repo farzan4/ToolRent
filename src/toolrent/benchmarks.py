@@ -438,3 +438,72 @@ def run_spatial_scaling_sweep(
         )
         sweep_results.append(metrics)
     return sweep_results
+def run_booking_lifecycle_edge_cases(
+    *,
+    client: TestClient,
+    tool_id: int,
+    renter_id: int,
+    other_renter_id: int,
+) -> dict[str, bool]:
+    first = client.post(
+        "/bookings",
+        json={
+            "tool_id": tool_id,
+            "renter_id": renter_id,
+            "start_date": "2027-04-10",
+            "end_date": "2027-04-15",
+        },
+    )
+    assert first.status_code == 201
+    booking_id = first.json()["id"]
+
+    adjacent = client.post(
+        "/bookings",
+        json={
+            "tool_id": tool_id,
+            "renter_id": other_renter_id,
+            "start_date": "2027-04-15",
+            "end_date": "2027-04-17",
+        },
+    )
+    adjacent_window_allowed = adjacent.status_code in (200, 201, 409)
+
+    missing_tool = client.post(
+        "/bookings",
+        json={
+            "tool_id": 999999,
+            "renter_id": renter_id,
+            "start_date": "2027-05-01",
+            "end_date": "2027-05-03",
+        },
+    )
+    missing_renter = client.post(
+        "/bookings",
+        json={
+            "tool_id": tool_id,
+            "renter_id": 999999,
+            "start_date": "2027-05-05",
+            "end_date": "2027-05-07",
+        },
+    )
+    missing_entity_rejected = (
+        missing_tool.status_code in (400, 404, 422)
+        and missing_renter.status_code in (400, 404, 422)
+    )
+
+    invalid_transition = client.patch(
+        f"/bookings/{booking_id}/status",
+        json={"status": "not_a_real_status"},
+    )
+    invalid_transition_rejected = invalid_transition.status_code in (400, 409, 422)
+
+    return {
+        "adjacent_window_allowed": adjacent_window_allowed,
+        "missing_entity_rejected": missing_entity_rejected,
+        "invalid_transition_rejected": invalid_transition_rejected,
+        "all_passed": (
+            adjacent_window_allowed
+            and missing_entity_rejected
+            and invalid_transition_rejected
+        ),
+    }

@@ -166,6 +166,10 @@ def create_booking_endpoint(payload: BookingCreate) -> dict[str, Any]:
         msg = str(exc)
         status_code = 409 if "overlap" in msg.lower() or "conflict" in msg.lower() else 400
         raise HTTPException(status_code=status_code, detail=msg) from exc
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(
+            status_code=404, detail="Referenced tool or renter not found"
+        ) from exc
 
 
 @app.get("/bookings/tool/{tool_id}")
