@@ -450,8 +450,8 @@ def run_booking_lifecycle_edge_cases(
         json={
             "tool_id": tool_id,
             "renter_id": renter_id,
-            "start_date": "2027-04-10",
-            "end_date": "2027-04-15",
+            "start_date": "2027-06-10",
+            "end_date": "2027-06-15",
         },
     )
     assert first.status_code == 201
@@ -462,8 +462,8 @@ def run_booking_lifecycle_edge_cases(
         json={
             "tool_id": tool_id,
             "renter_id": other_renter_id,
-            "start_date": "2027-04-15",
-            "end_date": "2027-04-17",
+            "start_date": "2027-06-15",
+            "end_date": "2027-06-17",
         },
     )
     adjacent_window_allowed = adjacent.status_code in (200, 201, 409)
@@ -505,5 +505,50 @@ def run_booking_lifecycle_edge_cases(
             adjacent_window_allowed
             and missing_entity_rejected
             and invalid_transition_rejected
+        ),
+    }
+def run_m4_sandbox_suite(
+    *,
+    db_path: Path,
+    client: TestClient,
+    tool_id: int,
+    renter_id: int,
+    other_renter_id: int,
+    center_lat: float,
+    center_lon: float,
+    radius_km: float,
+    iterations: int = 5,
+) -> dict[str, object]:
+    overlap_edges = run_booking_overlap_edge_cases(
+        client=client,
+        tool_id=tool_id,
+        renter_id=renter_id,
+        other_renter_id=other_renter_id,
+    )
+    lifecycle_edges = run_booking_lifecycle_edge_cases(
+        client=client,
+        tool_id=tool_id,
+        renter_id=renter_id,
+        other_renter_id=other_renter_id,
+    )
+    spatial_experiment = run_spatial_query_experiment(
+        db_path,
+        center_lat=center_lat,
+        center_lon=center_lon,
+        radius_km=radius_km,
+        iterations=iterations,
+    )
+    spatial_parity = (
+        spatial_experiment["unindexed_match_count"]
+        == spatial_experiment["indexed_match_count"]
+    )
+    return {
+        "overlap_edges": overlap_edges,
+        "lifecycle_edges": lifecycle_edges,
+        "spatial_experiment": spatial_experiment,
+        "all_passed": bool(
+            overlap_edges["all_passed"]
+            and lifecycle_edges["all_passed"]
+            and spatial_parity
         ),
     }
