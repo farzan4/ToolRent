@@ -130,3 +130,75 @@ def test_invalid_date_range_or_unknown_ids_fail(tmp_path):
             start_date="2026-12-15",
             end_date="2026-12-18",
         )
+def test_list_bookings_for_tool_and_renter(tmp_path):
+    from toolrent.bookings import list_bookings_for_renter, list_bookings_for_tool
+
+    db_path = tmp_path / "toolrent.db"
+    init_db(db_path)
+    _, renter_id, tool_id = seed_users_and_tool(db_path)
+
+    b1 = create_booking(
+        db_path,
+        tool_id=tool_id,
+        renter_id=renter_id,
+        start_date="2026-12-20",
+        end_date="2026-12-22",
+    )
+    b2 = create_booking(
+        db_path,
+        tool_id=tool_id,
+        renter_id=renter_id,
+        start_date="2026-12-25",
+        end_date="2026-12-27",
+    )
+
+    tool_bookings = list_bookings_for_tool(db_path, tool_id)
+    renter_bookings = list_bookings_for_renter(db_path, renter_id)
+
+    assert [b["id"] for b in tool_bookings] == [b1["id"], b2["id"]]
+    assert [b["id"] for b in renter_bookings] == [b1["id"], b2["id"]]
+
+
+def test_is_tool_available_respects_active_and_cancelled_bookings(tmp_path):
+    from toolrent.bookings import is_tool_available
+
+    db_path = tmp_path / "toolrent.db"
+    init_db(db_path)
+    _, renter_id, tool_id = seed_users_and_tool(db_path)
+
+    assert is_tool_available(
+        db_path,
+        tool_id=tool_id,
+        start_date="2026-12-15",
+        end_date="2026-12-18",
+    ) is True
+
+    active = create_booking(
+        db_path,
+        tool_id=tool_id,
+        renter_id=renter_id,
+        start_date="2026-12-15",
+        end_date="2026-12-18",
+    )
+
+    assert is_tool_available(
+        db_path,
+        tool_id=tool_id,
+        start_date="2026-12-16",
+        end_date="2026-12-19",
+    ) is False
+
+    assert is_tool_available(
+        db_path,
+        tool_id=tool_id,
+        start_date="2026-12-19",
+        end_date="2026-12-21",
+    ) is True
+
+    update_booking_status(db_path, active["id"], "cancelled")
+    assert is_tool_available(
+        db_path,
+        tool_id=tool_id,
+        start_date="2026-12-15",
+        end_date="2026-12-18",
+    ) is True
