@@ -411,3 +411,30 @@ def run_spatial_query_experiment(
         "unindexed_mean_ms": sum(unindexed_times) / max(len(unindexed_times), 1),
         "indexed_mean_ms": sum(indexed_times) / max(len(indexed_times), 1),
     }
+def run_spatial_scaling_sweep(
+    base_dir: Path,
+    *,
+    tool_counts: list[int],
+    center_lat: float,
+    center_lon: float,
+    radius_km: float,
+    iterations: int = 10,
+) -> list[dict[str, int | float]]:
+    from toolrent.db import init_db
+
+    sweep_results: list[dict[str, int | float]] = []
+    for count in tool_counts:
+        db_path = base_dir / f"spatial_sweep_{count}.db"
+        if db_path.exists():
+            db_path.unlink()
+        init_db(db_path)
+        seed_rental_dataset(db_path, tool_count=count)
+        metrics = run_spatial_query_experiment(
+            db_path,
+            center_lat=center_lat,
+            center_lon=center_lon,
+            radius_km=radius_km,
+            iterations=iterations,
+        )
+        sweep_results.append(metrics)
+    return sweep_results
