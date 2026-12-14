@@ -552,3 +552,28 @@ def run_m4_sandbox_suite(
             and spatial_parity
         ),
     }
+def format_m4_evaluation_summary(
+    *,
+    sandbox_summary: dict[str, object],
+    sweep_results: list[dict[str, int | float]],
+) -> dict[str, object]:
+    spatial = dict(sandbox_summary["spatial_experiment"])  # type: ignore[arg-type]
+    spatial_parity = (
+        spatial["unindexed_match_count"] == spatial["indexed_match_count"]
+    )
+    lines = [
+        "| Tools | Unindexed Matches | Indexed Matches | Unindexed Mean (ms) | Indexed Mean (ms) |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for row in sweep_results:
+        lines.append(
+            f"| {int(row['tool_count'])} | {int(row['unindexed_match_count'])} | "
+            f"{int(row['indexed_match_count'])} | {float(row['unindexed_mean_ms']):.3f} | "
+            f"{float(row['indexed_mean_ms']):.3f} |"
+        )
+
+    return {
+        "all_passed": bool(sandbox_summary["all_passed"]),
+        "spatial_parity": bool(spatial_parity),
+        "markdown_table": "\n".join(lines),
+    }
