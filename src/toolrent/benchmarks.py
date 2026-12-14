@@ -232,3 +232,15 @@ def get_rental_flow_summary(db_path: Path, *, tool_id: int) -> dict[str, int]:
         "completed_bookings": sum(1 for s in statuses if s == "completed"),
         "cancelled_bookings": sum(1 for s in statuses if s == "cancelled"),
     }
+def format_rental_flow_summary(summary: dict[str, int]) -> str:
+    return "\n".join(
+        [
+            "M3 Rental Flow Summary",
+            f"Tool ID: {summary['tool_id']}",
+            f"Total bookings: {summary['total_bookings']}",
+            f"Pending bookings: {summary['pending_bookings']}",
+            f"Confirmed bookings: {summary['confirmed_bookings']}",
+            f"Completed bookings: {summary['completed_bookings']}",
+            f"Cancelled bookings: {summary['cancelled_bookings']}",
+        ]
+    )
