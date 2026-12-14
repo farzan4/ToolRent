@@ -139,6 +139,19 @@ def seed_rental_dataset(db_path: Path, *, tool_count: int = 25) -> dict[str, lis
 
 
 def format_benchmark_report(metrics: dict[str, Any]) -> str:
+    if "iterations" in metrics:
+        return "\n".join(
+            [
+                "M3 Repeated Benchmark Report",
+                f"Iterations: {metrics['iterations']}",
+                f"Conflict accuracy: {metrics['conflict_accuracy']}",
+                f"Search latency mean: {metrics['search_latency_mean_ms']} ms",
+                f"Search latency p95: {metrics['search_latency_p95_ms']} ms",
+                f"Booking create latency mean: {metrics['booking_create_latency_mean_ms']} ms",
+                f"Booking create latency p95: {metrics['booking_create_latency_p95_ms']} ms",
+            ]
+        )
+
     return "\n".join(
         [
             "M3 Rental Flow Baseline Report",
