@@ -244,3 +244,71 @@ def format_rental_flow_summary(summary: dict[str, int]) -> str:
             f"Cancelled bookings: {summary['cancelled_bookings']}",
         ]
     )
+def run_booking_overlap_edge_cases(
+    *,
+    client: TestClient,
+    tool_id: int,
+    renter_id: int,
+    other_renter_id: int,
+) -> dict[str, bool]:
+    base = client.post(
+        "/bookings",
+        json={
+            "tool_id": tool_id,
+            "renter_id": renter_id,
+            "start_date": "2027-04-10",
+            "end_date": "2027-04-15",
+        },
+    )
+    assert base.status_code == 201
+    booking_id = base.json()["id"]
+
+    exact_overlap = client.post(
+        "/bookings",
+        json={
+            "tool_id": tool_id,
+            "renter_id": other_renter_id,
+            "start_date": "2027-04-10",
+            "end_date": "2027-04-15",
+        },
+    )
+    exact_overlap_rejected = exact_overlap.status_code == 409
+
+    partial_overlap = client.post(
+        "/bookings",
+        json={
+            "tool_id": tool_id,
+            "renter_id": other_renter_id,
+            "start_date": "2027-04-14",
+            "end_date": "2027-04-18",
+        },
+    )
+    partial_overlap_rejected = partial_overlap.status_code == 409
+
+    cancel = client.patch(
+        f"/bookings/{booking_id}/status",
+        json={"status": "cancelled"},
+    )
+    assert cancel.status_code == 200
+
+    rebook = client.post(
+        "/bookings",
+        json={
+            "tool_id": tool_id,
+            "renter_id": other_renter_id,
+            "start_date": "2027-04-10",
+            "end_date": "2027-04-15",
+        },
+    )
+    cancelled_window_rebooked = rebook.status_code == 201
+
+    return {
+        "exact_overlap_rejected": exact_overlap_rejected,
+        "partial_overlap_rejected": partial_overlap_rejected,
+        "cancelled_window_rebooked": cancelled_window_rebooked,
+        "all_passed": (
+            exact_overlap_rejected
+            and partial_overlap_rejected
+            and cancelled_window_rebooked
+        ),
+    }
