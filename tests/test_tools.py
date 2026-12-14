@@ -225,3 +225,57 @@ def test_search_tools_benchmark_latency(tmp_path):
 
     assert len(results) > 0
     assert elapsed_ms < 500.0
+def test_search_available_tools_within_radius_filters_booked_tools(tmp_path):
+    from toolrent.bookings import create_booking, update_booking_status
+    from toolrent.tools import search_available_tools_within_radius
+
+    db_path = tmp_path / "toolrent.db"
+    init_db(db_path)
+    owner_id = seed_user(db_path, name="Owner One", email="owner1@example.com")
+    renter_id = seed_user(db_path, name="Renter One", email="renter1@example.com")
+
+    drill = create_tool(
+        db_path,
+        owner_id=owner_id,
+        title="Cordless Drill",
+        category="Drills",
+        latitude=33.7592,
+        longitude=-117.9973,
+    )
+    sander = create_tool(
+        db_path,
+        owner_id=owner_id,
+        title="Orbital Sander",
+        category="Sanders",
+        latitude=33.7610,
+        longitude=-117.9980,
+    )
+
+    booking = create_booking(
+        db_path,
+        tool_id=drill["id"],
+        renter_id=renter_id,
+        start_date="2026-12-20",
+        end_date="2026-12-23",
+    )
+
+    available_during_booking = search_available_tools_within_radius(
+        db_path,
+        latitude=33.7592,
+        longitude=-117.9973,
+        radius_km=10.0,
+        start_date="2026-12-21",
+        end_date="2026-12-22",
+    )
+    assert [t["id"] for t in available_during_booking] == [sander["id"]]
+
+    update_booking_status(db_path, booking["id"], "cancelled")
+    available_after_cancel = search_available_tools_within_radius(
+        db_path,
+        latitude=33.7592,
+        longitude=-117.9973,
+        radius_km=10.0,
+        start_date="2026-12-21",
+        end_date="2026-12-22",
+    )
+    assert {t["id"] for t in available_after_cancel} == {drill["id"], sander["id"]}
