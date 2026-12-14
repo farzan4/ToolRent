@@ -110,3 +110,55 @@ def update_booking_status(
         ).fetchone()
 
     return dict(row) if row is not None else None
+def list_bookings_for_tool(db_path: DbPath, tool_id: int) -> list[dict[str, Any]]:
+    """Return all bookings for *tool_id* ordered by start_date and id."""
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM bookings
+            WHERE tool_id = ?
+            ORDER BY start_date ASC, id ASC
+            """,
+            (tool_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def list_bookings_for_renter(db_path: DbPath, renter_id: int) -> list[dict[str, Any]]:
+    """Return all bookings placed by *renter_id* ordered by start_date and id."""
+    with _connect(db_path) as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM bookings
+            WHERE renter_id = ?
+            ORDER BY start_date ASC, id ASC
+            """,
+            (renter_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def is_tool_available(
+    db_path: DbPath,
+    *,
+    tool_id: int,
+    start_date: str,
+    end_date: str,
+) -> bool:
+    """Return True if *tool_id* has no active booking overlapping [start_date, end_date]."""
+    if start_date > end_date:
+        raise ValueError("start_date must be on or before end_date")
+
+    with _connect(db_path) as conn:
+        conflict = conn.execute(
+            """
+            SELECT 1 FROM bookings
+            WHERE tool_id = ?
+              AND status IN ('pending', 'confirmed')
+              AND start_date <= ?
+              AND end_date >= ?
+            LIMIT 1
+            """,
+            (tool_id, end_date, start_date),
+        ).fetchone()
+    return conflict is None
