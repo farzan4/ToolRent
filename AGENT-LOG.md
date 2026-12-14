@@ -9,3 +9,5 @@
 | 2026-12-13 | #5    | Added spatial search edge-case tests and 250-row latency benchmark in `tests/test_tools.py` | Ran `python -m pytest -q` (all tests passed), checked `git status` and `git diff --stat` |
 | 2026-12-13 | #6    | Ran `python -m pytest -q` before adding availability and listing helpers to `src/toolrent/bookings.py` | Confirmed new tests fail prior to implementation (`AttributeError` / missing functions) |
 | 2026-12-13 | #6    | Implemented `list_bookings_for_tool`, `list_bookings_for_renter`, and `is_tool_available` in `src/toolrent/bookings.py` and added tests in `tests/test_bookings.py` | Verified passing `python -m pytest -q` run and reviewed `git status` and `git diff --stat` on `6-booking-availability-queries` |
+| 2026-12-13 | #7    | Ran `python -m pytest -q` before implementing `search_available_tools_within_radius` | Confirmed new test fails prior to implementation |
+| 2026-12-13 | #7    | Implemented `search_available_tools_within_radius` in `src/toolrent/tools.py` and added test in `tests/test_tools.py` | Verified passing `python -m pytest -q` run and reviewed `git status` and `git diff --stat` on `7-available-tool-search` |

@@ -175,3 +175,33 @@ def search_tools_within_radius(
 
     matches.sort(key=lambda entry: entry["distance_km"])
     return matches
+def search_available_tools_within_radius(
+    db_path: DbPath,
+    *,
+    latitude: float,
+    longitude: float,
+    radius_km: float,
+    start_date: str,
+    end_date: str,
+    category: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return tools within *radius_km* (and optional *category*) available for [start_date, end_date]."""
+    from toolrent.bookings import is_tool_available
+
+    candidates = search_tools_within_radius(
+        db_path,
+        latitude=latitude,
+        longitude=longitude,
+        radius_km=radius_km,
+        category=category,
+    )
+    return [
+        tool
+        for tool in candidates
+        if is_tool_available(
+            db_path,
+            tool_id=tool["id"],
+            start_date=start_date,
+            end_date=end_date,
+        )
+    ]
