@@ -84,3 +84,64 @@ def measure_rental_flow_baseline(
         "search_latency_ms": round(search_latency_ms, 3),
         "booking_create_latency_ms": round(booking_create_latency_ms, 3),
     }
+def seed_rental_dataset(db_path: Path, *, tool_count: int = 25) -> dict[str, list[int]]:
+    if tool_count < 1:
+        raise ValueError("tool_count must be at least 1")
+
+    with sqlite3.connect(db_path) as conn:
+        owner_a = int(
+            conn.execute(
+                "INSERT INTO users (name, email) VALUES (?, ?)",
+                ("Seed Owner A", "seed.ownera@example.com"),
+            ).lastrowid
+        )
+        owner_b = int(
+            conn.execute(
+                "INSERT INTO users (name, email) VALUES (?, ?)",
+                ("Seed Owner B", "seed.ownerb@example.com"),
+            ).lastrowid
+        )
+        renter_1 = int(
+            conn.execute(
+                "INSERT INTO users (name, email) VALUES (?, ?)",
+                ("Seed Renter 1", "seed.renter1@example.com"),
+            ).lastrowid
+        )
+        renter_2 = int(
+            conn.execute(
+                "INSERT INTO users (name, email) VALUES (?, ?)",
+                ("Seed Renter 2", "seed.renter2@example.com"),
+            ).lastrowid
+        )
+        conn.commit()
+
+    from toolrent.tools import create_tool
+
+    tool_ids: list[int] = []
+    for idx in range(tool_count):
+        created = create_tool(
+            db_path,
+            owner_id=owner_a if idx % 2 == 0 else owner_b,
+            title=f"Seed Tool {idx}",
+            category="Power Tools" if idx % 2 == 0 else "Hand Tools",
+            latitude=33.7592 + (idx * 0.001),
+            longitude=-117.9973 - (idx * 0.001),
+        )
+        tool_ids.append(int(created["id"]))
+
+    return {
+        "owner_ids": [owner_a, owner_b],
+        "renter_ids": [renter_1, renter_2],
+        "tool_ids": tool_ids,
+    }
+
+
+def format_benchmark_report(metrics: dict[str, Any]) -> str:
+    return "\n".join(
+        [
+            "M3 Rental Flow Baseline Report",
+            f"Conflict checks passed: {metrics['conflict_checks_passed']}",
+            f"Search latency: {metrics['search_latency_ms']} ms",
+            f"Booking create latency: {metrics['booking_create_latency_ms']} ms",
+        ]
+    )
