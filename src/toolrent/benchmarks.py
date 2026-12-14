@@ -216,3 +216,19 @@ def run_repeated_benchmarks(
         "booking_create_latency_mean_ms": round(booking_mean, 3),
         "booking_create_latency_p95_ms": round(booking_p95, 3),
     }
+def get_rental_flow_summary(db_path: Path, *, tool_id: int) -> dict[str, int]:
+    with sqlite3.connect(db_path) as conn:
+        rows = conn.execute(
+            "SELECT status FROM bookings WHERE tool_id = ?",
+            (tool_id,),
+        ).fetchall()
+
+    statuses = [str(row[0]) for row in rows]
+    return {
+        "tool_id": tool_id,
+        "total_bookings": len(statuses),
+        "pending_bookings": sum(1 for s in statuses if s == "pending"),
+        "confirmed_bookings": sum(1 for s in statuses if s == "confirmed"),
+        "completed_bookings": sum(1 for s in statuses if s == "completed"),
+        "cancelled_bookings": sum(1 for s in statuses if s == "cancelled"),
+    }
