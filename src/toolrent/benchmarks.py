@@ -14,12 +14,14 @@ def measure_rental_flow_baseline(
     client: TestClient,
     renter_id: int,
     other_renter_id: int,
+    tool_id: int | None = None,
 ) -> dict[str, Any]:
-    with sqlite3.connect(db_path) as conn:
-        row = conn.execute("SELECT id FROM tools ORDER BY id ASC LIMIT 1").fetchone()
-    if row is None:
-        raise ValueError("Expected at least one seeded tool in database")
-    tool_id = int(row[0])
+    if tool_id is None:
+        with sqlite3.connect(db_path) as conn:
+            row = conn.execute("SELECT id FROM tools ORDER BY id ASC LIMIT 1").fetchone()
+        if row is None:
+            raise ValueError("Expected at least one seeded tool in database")
+        tool_id = int(row[0])
 
     t_search_start = time.perf_counter()
     avail_resp = client.get(
@@ -145,3 +147,59 @@ def format_benchmark_report(metrics: dict[str, Any]) -> str:
             f"Booking create latency: {metrics['booking_create_latency_ms']} ms",
         ]
     )
+def _percentile(values: list[float], pct: float) -> float:
+    ordered = sorted(values)
+    if not ordered:
+        return 0.0
+    index = int(round((pct / 100.0) * (len(ordered) - 1)))
+    index = max(0, min(index, len(ordered) - 1))
+    return ordered[index]
+
+
+def run_repeated_benchmarks(
+    *,
+    db_path: Path,
+    client: TestClient,
+    renter_id: int,
+    other_renter_id: int,
+    iterations: int = 5,
+) -> dict[str, Any]:
+    if iterations < 1:
+        raise ValueError("iterations must be at least 1")
+
+    search_latencies: list[float] = []
+    booking_latencies: list[float] = []
+    passed_runs = 0
+
+    with sqlite3.connect(db_path) as conn:
+        tool_rows = conn.execute("SELECT id FROM tools ORDER BY id ASC").fetchall()
+    if not tool_rows:
+        raise ValueError("Expected at least one seeded tool in database")
+    tool_ids = [int(r[0]) for r in tool_rows]
+
+    for idx in range(iterations):
+        run_metrics = measure_rental_flow_baseline(
+            db_path=db_path,
+            client=client,
+            renter_id=renter_id,
+            other_renter_id=other_renter_id,
+            tool_id=tool_ids[idx % len(tool_ids)],
+        )
+        search_latencies.append(float(run_metrics["search_latency_ms"]))
+        booking_latencies.append(float(run_metrics["booking_create_latency_ms"]))
+        if run_metrics["conflict_checks_passed"]:
+            passed_runs += 1
+
+    search_mean = sum(search_latencies) / len(search_latencies)
+    booking_mean = sum(booking_latencies) / len(booking_latencies)
+    search_p95 = _percentile(search_latencies, 95)
+    booking_p95 = _percentile(booking_latencies, 95)
+
+    return {
+        "iterations": iterations,
+        "conflict_accuracy": round(passed_runs / iterations, 4),
+        "search_latency_mean_ms": round(search_mean, 3),
+        "search_latency_p95_ms": round(search_p95, 3),
+        "booking_create_latency_mean_ms": round(booking_mean, 3),
+        "booking_create_latency_p95_ms": round(booking_p95, 3),
+    }
