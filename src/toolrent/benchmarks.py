@@ -565,15 +565,27 @@ def format_m4_evaluation_summary(
         "| Tools | Unindexed Matches | Indexed Matches | Unindexed Mean (ms) | Indexed Mean (ms) |",
         "| --- | --- | --- | --- | --- |",
     ]
+    all_rows_matched = True
+    speedup_ratios: list[float] = []
     for row in sweep_results:
+        unindexed_matches = int(row["unindexed_match_count"])
+        indexed_matches = int(row["indexed_match_count"])
+        unindexed_ms = float(row["unindexed_mean_ms"])
+        indexed_ms = float(row["indexed_mean_ms"])
+        if unindexed_matches != indexed_matches:
+            all_rows_matched = False
+        ratio = (unindexed_ms / indexed_ms) if indexed_ms > 0.0 else 0.0
+        speedup_ratios.append(ratio)
         lines.append(
-            f"| {int(row['tool_count'])} | {int(row['unindexed_match_count'])} | "
-            f"{int(row['indexed_match_count'])} | {float(row['unindexed_mean_ms']):.3f} | "
-            f"{float(row['indexed_mean_ms']):.3f} |"
+            f"| {int(row['tool_count'])} | {unindexed_matches} | "
+            f"{indexed_matches} | {unindexed_ms:.3f} | "
+            f"{indexed_ms:.3f} |"
         )
 
     return {
         "all_passed": bool(sandbox_summary["all_passed"]),
         "spatial_parity": bool(spatial_parity),
+        "all_rows_matched": all_rows_matched,
+        "speedup_ratios": speedup_ratios,
         "markdown_table": "\n".join(lines),
     }
