@@ -312,3 +312,102 @@ def run_booking_overlap_edge_cases(
             and cancelled_window_rebooked
         ),
     }
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    from math import asin, cos, radians, sin, sqrt
+
+    r = 6371.0
+    dlat = radians(lat2 - lat1)
+    dlon = radians(lon2 - lon1)
+    a = (
+        sin(dlat / 2) ** 2
+        + cos(radians(lat1)) * cos(radians(lat2)) * sin(dlon / 2) ** 2
+    )
+    return 2 * r * asin(sqrt(a))
+
+
+def run_spatial_query_experiment(
+    db_path: Path,
+    *,
+    center_lat: float,
+    center_lon: float,
+    radius_km: float,
+    iterations: int = 10,
+) -> dict[str, int | float]:
+    from math import cos, radians
+    from time import perf_counter
+
+    lat_delta = radius_km / 111.0
+    lon_delta = radius_km / (111.0 * max(cos(radians(center_lat)), 0.1))
+
+    with sqlite3.connect(db_path) as conn:
+        total_tools = conn.execute("SELECT COUNT(*) FROM tools").fetchone()[0]
+        conn.execute("DROP INDEX IF EXISTS idx_tools_lat_lon")
+        conn.commit()
+
+        unindexed_times: list[float] = []
+        unindexed_matches: list[int] = []
+        for _ in range(iterations):
+            t0 = perf_counter()
+            rows = conn.execute(
+                """
+                SELECT id, latitude, longitude
+                FROM tools
+                WHERE latitude BETWEEN ? AND ?
+                  AND longitude BETWEEN ? AND ?
+                """,
+                (
+                    center_lat - lat_delta,
+                    center_lat + lat_delta,
+                    center_lon - lon_delta,
+                    center_lon + lon_delta,
+                ),
+            ).fetchall()
+            matched = [
+                row[0]
+                for row in rows
+                if _haversine_km(center_lat, center_lon, float(row[1]), float(row[2]))
+                <= radius_km
+            ]
+            unindexed_times.append((perf_counter() - t0) * 1000.0)
+            unindexed_matches = matched
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tools_lat_lon ON tools (latitude, longitude)"
+        )
+        conn.commit()
+
+        indexed_times: list[float] = []
+        indexed_matches: list[int] = []
+        for _ in range(iterations):
+            t0 = perf_counter()
+            rows = conn.execute(
+                """
+                SELECT id, latitude, longitude
+                FROM tools
+                WHERE latitude BETWEEN ? AND ?
+                  AND longitude BETWEEN ? AND ?
+                """,
+                (
+                    center_lat - lat_delta,
+                    center_lat + lat_delta,
+                    center_lon - lon_delta,
+                    center_lon + lon_delta,
+                ),
+            ).fetchall()
+            matched = [
+                row[0]
+                for row in rows
+                if _haversine_km(center_lat, center_lon, float(row[1]), float(row[2]))
+                <= radius_km
+            ]
+            indexed_times.append((perf_counter() - t0) * 1000.0)
+            indexed_matches = matched
+
+    return {
+        "tool_count": int(total_tools),
+        "iterations": iterations,
+        "unindexed_match_count": len(unindexed_matches),
+        "indexed_match_count": len(indexed_matches),
+        "unindexed_mean_ms": sum(unindexed_times) / max(len(unindexed_times), 1),
+        "indexed_mean_ms": sum(indexed_times) / max(len(indexed_times), 1),
+    }
