@@ -7,3 +7,17 @@ __pycache__/
 *.sqlite
 *.sqlite3
 .DS_Store
+
+# LaTeX build outputs
+paper/build/
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.run.xml
+*.synctex.gz
+*.toc

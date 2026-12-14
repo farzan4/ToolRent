@@ -1,0 +1,58 @@
+\documentclass[11pt,letterpaper]{report}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage[backend=biber,style=numeric-comp]{biblatex}
+\usepackage{hyperref}
+
+\addbibresource{references.bib}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  frame=single
+}
+
+\title{Spatial Indexing and Booking-Overlap Constraints in a Local Peer-to-Peer Tool-Sharing Platform}
+\author{Farzan Horani}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+% Draft abstract (target ~200 words) summarizing the research question,
+% method (spatial indexing and booking-overlap constraints in ToolRent),
+% and measured latency, parity, and correctness findings.
+\end{abstract}
+
+\tableofcontents
+
+\chapter{Introduction}
+% State the research question, why it is open, and what this work contributes.
+
+\chapter{Background and Related Work}
+% Summarize prior work and add verified BibTeX entries to references.bib.
+
+\chapter{Method}
+% Describe ToolRent's architecture, spatial queries/indexing,
+% booking-overlap validation, and experimental harness.
+
+\chapter{Results}
+% Present measured latencies, match parity, speedup ratios, and edge-case
+% results from reproducible runs.
+
+\chapter{Discussion}
+% Interpret the findings, trade-offs, and experimental limitations.
+
+\chapter{Conclusion and Future Work}
+% Summarize what is settled and outline next steps.
+
+\printbibliography
+
+\end{document}
