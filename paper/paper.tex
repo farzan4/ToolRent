@@ -981,8 +981,39 @@ Building on the \texttt{v0.4-m4-spatial-sweep} baseline (commit \texttt{d188eba1
   \item \textbf{Continued auditability:} Maintain automated \texttt{pytest} checks, feature-branch \texttt{--no-ff} merges, milestone tags, \texttt{AGENT-LOG.md} entries, and \texttt{ToolRent.wiki} records so every subsequent experiment remains reproducible.
 \end{itemize}
 
-\chapter{Conclusion and Future Work}
-% Summarize what is settled and outline next steps.
+\chapter{Conclusion}
+
+This project investigated how spatial indexing and booking-overlap constraints affect query latency and correctness in a local peer-to-peer tool-sharing platform using \texttt{ToolRent}, a Python prototype built with FastAPI, SQLite (\texttt{users}, \texttt{tools}, and \texttt{bookings}), and \texttt{pytest}. Across milestones M1 through M4---culminating on \texttt{main} at tag \texttt{v0.4-m4-spatial-sweep} (commit \texttt{d188eba1}), recorded on \texttt{2026-12-13}---we paired domain and HTTP endpoint implementations with automated tests, booking edge-case runners, and multi-scale SQLite spatial sweeps to evaluate both functional correctness and timing behavior[cite: 1].
+
+\section{Summary of Key Findings}
+
+The empirical evidence from the Milestone~4 evaluation supports three central conclusions:
+
+\begin{itemize}
+  \item \textbf{Exact spatial match parity holds across tested scales:} Across \texttt{tool\_counts = [50, 250, 1000]} around $(33.7592, -117.9897)$ with a $10.0\,\texttt{km}$ radius and $5$ iterations per scale on temporary SQLite databases, unindexed and indexed passes returned identical match counts (\texttt{50/50}, \texttt{66/66}, and \texttt{66/66}) with \texttt{all\_rows\_matched: True}, while \texttt{run\_m4\_sandbox\_suite} reported \texttt{all\_passed: True} and \texttt{spatial\_parity: True}[cite: 1].
+  \item \textbf{Booking-overlap and lifecycle constraints prevent conflicting reservations:} Active bookings (\texttt{pending} and \texttt{confirmed}) block overlapping requests on the same tool under inclusive date bounds (\texttt{start\_date <= ? AND end\_date >= ?}), cancelling a booking releases its dates for subsequent reservations, and invalid date bounds, unknown foreign keys, and invalid statuses are rejected across domain and FastAPI layers.
+  \item \textbf{Sub-millisecond latencies and near-unit speedups characterize small-scale local SQLite sweeps:} Mean spatial sweep latencies remained below $0.100\,\texttt{ms}$ (\texttt{0.057 ms} to \texttt{0.100 ms}) with speedup ratios near $1.0\times$ (\texttt{0.993}, \texttt{1.001}, and \texttt{0.964}), while \texttt{python -m pytest -q} passed \texttt{30 passed, 1 warning in 0.94s}[cite: 1]. In this local, small-scale regime, page/cache residency and measurement variance outweigh index pruning gains[cite: 1].
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Concise summary of \texttt{ToolRent} conclusions at baseline tag \texttt{v0.4-m4-spatial-sweep} (commit \texttt{d188eba1}).}
+\label{tab:ch6-summary}
+\begin{tabular}{p{4.3cm}p{9.5cm}}
+\toprule
+Pillar & Conclusion \\
+\midrule
+Spatial Correctness & Exact match parity (\texttt{all\_rows\_matched: True}; \texttt{spatial\_parity: True}) across \texttt{50}, \texttt{250}, and \texttt{1000} tools[cite: 1] \\
+Booking Integrity & Active status overlap checks, cancellation release, and schema/API validation prevent invalid or conflicting bookings \\
+Performance Profile & Sub-millisecond mean latencies ($0.057\text{--}0.100\,\texttt{ms}$) and near-unit speedups (\texttt{0.993}, \texttt{1.001}, \texttt{0.964}) on local SQLite sweeps[cite: 1] \\
+Reproducibility & Anchored to commit \texttt{d188eba1}, \texttt{30} passing \texttt{pytest} tests, \texttt{AGENT-LOG.md}, and \texttt{Results.md}[cite: 1] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Closing Perspective and Future Directions}
+
+By keeping every metric and test assertion tied to version-controlled code, milestone tags, \texttt{AGENT-LOG.md}, and \texttt{Results.md}, \texttt{ToolRent} provides a clear, reproducible foundation for studying spatial-temporal data management in local sharing systems[cite: 1]. Future work can build directly on this baseline by scaling spatial and booking workloads to larger catalogs and higher iteration counts, inspecting SQLite query plans across coordinate indexes, testing multi-client booking concurrency, and refining lifecycle and date-validation rules while preserving automated regression and parity verification.
 
 \printbibliography
 
