@@ -48,13 +48,13 @@ Local peer-to-peer tool-sharing platforms must pair geographic proximity search 
 
 \chapter{Introduction}
 
-Local peer-to-peer tool-sharing platforms enable neighbors to lend and borrow equipment within a nearby geographic area rather than purchasing tools that sit idle between occasional tasks. From power drills and saws to yard, maintenance, and specialty equipment, neighborhood sharing reduces duplicate ownership and lowers entry costs for short-term projects. Yet turning a catalog of local items into a dependable rental system introduces a tightly coupled pair of data-management challenges: locating available tools within a user's proximity and preventing conflicting reservations over overlapping time intervals.
+Local peer-to-peer tool-sharing platforms enable neighbors to lend and borrow equipment within a nearby geographic area rather than purchasing tools that sit idle between occasional tasks. From rotary hammer drills and miter saws to pressure washers, tile saws, laser levels, and specialty yard or maintenance gear, neighborhood sharing reduces duplicate ownership and lowers entry costs for short-term projects. Yet turning a catalog of local items into a dependable rental system introduces a tightly coupled pair of data-management challenges: locating available tools within a user's proximity and preventing conflicting reservations over overlapping time intervals.
 
 Unlike general-purpose e-commerce listings or static directories, a local tool-sharing service operates over two coupled dimensions---space and time---under strict correctness expectations. A borrower searching within a given radius around a location expects every qualifying tool to be returned consistently, regardless of how the underlying database organizes or prunes candidate records. At the same time, once a borrower requests a tool for a specific start and end window, the platform must enforce non-overlapping booking constraints so two concurrent rentals cannot claim the same physical tool over intersecting intervals.
 
 \section{Problem Statement and Research Question}
 
-Indexing and query optimization are central to responsive database-backed applications, but accelerating search or enforcing constraints can introduce subtle correctness risks if query semantics, boundary conditions, or concurrency checks are not carefully aligned. Spatial filtering may prune candidate rows using bounding boxes, coordinate indexes, or distance predicates, while booking validation must evaluate interval overlap accurately across edge cases such as touching boundaries, partial overlaps, and full containment.
+Indexing and query optimization are central to responsive database-backed applications, but accelerating search or enforcing constraints can introduce subtle correctness risks if query semantics, boundary conditions, or concurrency checks are not carefully aligned. Spatial filtering may prune candidate rows using coordinate indexes, bounding boxes, or distance predicates, while booking validation must evaluate interval overlap accurately across edge cases such as boundary adjacency, partial overlaps, full containment, status transitions, and malformed date bounds.
 
 This research investigates the following central question:
 
@@ -62,30 +62,62 @@ This research investigates the following central question:
 \emph{How do spatial indexing and booking-overlap constraints affect query latency and correctness in a local peer-to-peer tool-sharing platform?}
 \end{quote}
 
-Within this inquiry, \emph{correctness} refers to exact result-set parity between unindexed and indexed spatial queries as well as faithful enforcement of booking-overlap rules across test cases and edge conditions. \emph{Latency} refers to measured query execution time across varying dataset scales and evaluation configurations, including whether spatial indexing yields measurable speedups or introduces overhead at modest catalog sizes. Rather than assuming that an index improves performance or that overlap checks come without trade-offs, this project measures both behavior and timing directly on a concrete prototype.
+Within this inquiry, \emph{correctness} refers to exact result-set parity between unindexed and indexed spatial queries as well as faithful enforcement of booking-overlap rules and lifecycle constraints across test cases and edge conditions. \emph{Latency} refers to measured query and workflow execution time across varying dataset scales and evaluation configurations, including whether spatial indexing yields measurable speedups or introduces overhead at modest catalog sizes. Rather than assuming that an index improves performance or that overlap checks come without trade-offs, this project measures both behavior and timing directly on a concrete prototype.
+
+\subsection{Why Space and Time Are Coupled in Tool Sharing}
+
+In a local tool-sharing marketplace, physical pickup and return anchor every transaction to both geography and calendar dates. A user typically begins by searching for tools within a target radius---such as a $10.0\,\texttt{km}$ neighborhood sweep or a $15.0\,\texttt{km}$ availability search around a reference coordinate---and then checks availability or creates a reservation over a requested date range. Spatial proximity alone is insufficient if a nearby tool is already committed to another renter for overlapping dates, and an open date window is unhelpful if the tool sits too far away to pick up practically.
+
+This coupling creates two distinct failure modes that a sound design must prevent:
+\begin{itemize}
+  \item \textbf{Spatial pruning or predicate drift:} If an index lookup, bounding-box filter, or distance check excludes valid nearby tools or disagrees between execution paths, search results lose parity and omit eligible equipment.
+  \item \textbf{Booking-overlap or lifecycle drift:} If interval overlap checks miss intersecting windows, mishandle touching boundaries, or treat cancelled reservations as still blocking new bookings, the platform risks double-booking physical equipment or rejecting valid requests.
+\end{itemize}
 
 \section{Why This Question Matters for Local Tool Sharing}
 
-In a local peer-to-peer tool-sharing workflow, user interactions naturally combine geographic locality with time-bound availability. A user typically starts by searching for tools within a target radius (such as a $10.0\,\texttt{km}$ neighborhood search around a reference coordinate) and then selects or reserves a tool for a requested rental window. If spatial filtering drops valid nearby tools or applies inconsistent predicates between indexed and unindexed paths, search results become unreliable. Conversely, if booking-overlap checks miss intersecting intervals or boundary cases, the system risks double-booking physical equipment that only one person can hold at a time.
+In a local peer-to-peer tool-sharing workflow, user interactions naturally combine geographic locality with time-bound availability. If spatial filtering drops valid nearby tools, miscalculates distance, or applies inconsistent predicates between indexed and unindexed paths, search results become unreliable. Conversely, if booking-overlap checks miss intersecting intervals, mishandle touching boundary dates, or fail to respect status transitions such as booking cancellations, the system risks double-booking physical equipment that only one person can hold at a time.
 
-Performance also shapes how the system behaves as the catalog and booking history grow. In a lightweight relational setup such as SQLite, small tables may fit comfortably in memory and execute fast scans in fractions of a millisecond, where index traversal or query-plan overhead can make speedup ratios hover near $1.0\times$. Understanding where indexing helps, where latency remains sub-millisecond, and how correctness holds across scales provides practical grounding before scaling up workloads or adding heavier features.
+Performance also shapes how the system behaves as the catalog and booking history grow. In a lightweight relational setup using SQLite, small tables may execute fast local queries in fractions of a millisecond, where index traversal, bounding-box refinement, or query-plan overhead can keep speedup ratios near or slightly below $1.0\times$. Understanding where indexing helps, where latency remains sub-millisecond, and how correctness holds across scales provides practical grounding before scaling up workloads, expanding dataset sizes, or introducing heavier concurrency and deployment features.
 
 \section{Research Prototype and Empirical Scope}
 
-To study these questions in a controlled, reproducible way, we built \texttt{ToolRent}, a prototype peer-to-peer tool-sharing system developed in Python with FastAPI, SQLite (\texttt{users}, \texttt{tools}, and \texttt{bookings}), and \texttt{pytest}. Across milestones M1 through M4, development progressed through scope and architecture setup, core pipeline construction, rental flow and initial measurements, and sandbox and spatial scaling experiments.
+To study these questions in a controlled, reproducible way, we built \texttt{ToolRent}, a prototype peer-to-peer tool-sharing system developed in Python with FastAPI, SQLite (\texttt{users}, \texttt{tools}, and \texttt{bookings} with foreign-key cascades and secondary indexes), and \texttt{pytest}. Across milestones M1 through M4, development progressed through scope and architecture setup, core schema and CRUD/spatial/booking pipeline construction, rental-flow baselines and repeated timing measurements, and sandbox and spatial scaling experiments, summarized in Table~\ref{tab:ch1-milestones}.
 
-At the close of Milestone~4 (anchored at tag \texttt{v0.4-m4-spatial-sweep}, commit \texttt{d188eba1}), we executed \texttt{run\_m4\_sandbox\_suite} and a multi-scale SQLite spatial sweep (\texttt{run\_spatial\_scaling\_sweep}) across 50, 250, and 1,000 tools around $(33.7592, -117.9897)$ with a $10.0\,\texttt{km}$ radius and 5 iterations per scale. Across all three tool counts, indexed and unindexed radius queries achieved full match parity (\texttt{all\_rows\_matched: True}), \texttt{run\_m4\_sandbox\_suite} reported \texttt{all\_passed: True} and \texttt{spatial\_parity: True}, all 30 \texttt{pytest} tests passed, and mean latencies stayed between $0.057\,\texttt{ms}$ and $0.100\,\texttt{ms}$ with speedup ratios of 0.993, 1.001, and 0.964.
+\begin{table}[htbp]
+\centering
+\caption{Progression across milestones M1--M4 leading to the \texttt{v0.4-m4-spatial-sweep} baseline.}
+\label{tab:ch1-milestones}
+\begin{tabular}{p{2.2cm}p{11.6cm}}
+\toprule
+Milestone & Primary Focus and Verification Scope \\
+\midrule
+M1 & Project scope, architecture framing, and repository/documentation setup \\
+M2 & Core SQLite schema (\texttt{users}, \texttt{tools}, \texttt{bookings}), tool CRUD and haversine search, booking-overlap checks, and FastAPI routes \\
+M3 & Seeded rental-flow baselines, repeated timing runs with mean and $p_{95}$ metrics, booking status summaries, and workflow tests \\
+M4 & Booking overlap and lifecycle edge-case runners, sandbox suite (\texttt{run\_m4\_sandbox\_suite}), and multi-scale spatial sweeps (\texttt{run\_spatial\_scaling\_sweep}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+At the close of Milestone~4 (anchored at tag \texttt{v0.4-m4-spatial-sweep}, commit \texttt{d188eba1}), we executed \texttt{run\_m4\_sandbox\_suite} and a multi-scale SQLite spatial sweep (\texttt{run\_spatial\_scaling\_sweep}) across 50, 250, and 1,000 tools around $(33.7592, -117.9897)$ with a $10.0\,\texttt{km}$ radius and 5 iterations per scale. Across all three tool counts, indexed and unindexed radius queries achieved full match parity (\texttt{all\_rows\_matched: True}), \texttt{run\_m4\_sandbox\_suite} reported \texttt{all\_passed: True} and \texttt{spatial\_parity: True}, all 30 \texttt{pytest} tests passed, and mean latencies stayed between $0.057\,\texttt{ms}$ and $0.100\,\texttt{ms}$ with speedup ratios of 0.993, 1.001, and 0.964. These figures establish a reproducible baseline while leaving larger catalogs, wider radii, and heavier contention to later analysis and future work.
+
+\section{Methodological Approach and Reproducibility}
+
+A recurring pitfall in empirical systems work is reporting headline timing numbers without tying them to exact code paths, test assertions, or repository history. To keep every claim auditable, \texttt{ToolRent} pairs application code with automated \texttt{pytest} tests, deterministic dataset seeding, sandbox checks for overlap and booking lifecycle edge cases, and multi-scale spatial scaling sweeps formatted via \texttt{format\_m4\_evaluation\_summary}.
+
+Development is tracked in version control using feature branches (\texttt{<issue-number>-<slug>}), non-fast-forward merges (\texttt{--no-ff}) into \texttt{main}, milestone tags such as \texttt{v0.4-m4-spatial-sweep} at commit \texttt{d188eba1}, and engineering notes in \texttt{AGENT-LOG.md} and the \texttt{ToolRent.wiki} pages (\texttt{Home.md}, \texttt{Results.md}, and \texttt{Log.md}). This structure allows every metric and correctness check reported in later chapters to be traced back to the exact codebase state that produced it.
 
 \section{Contributions and Thesis Organization}
 
 This work makes three primary contributions:
 \begin{itemize}
-  \item \textbf{Prototype and Constraint Testbed:} A \texttt{ToolRent} implementation using Python, FastAPI, SQLite, and \texttt{pytest} supporting tool records, spatial radius queries, and booking-overlap validation.
+  \item \textbf{Prototype and Constraint Testbed:} A \texttt{ToolRent} implementation using Python, FastAPI, SQLite, and \texttt{pytest} supporting \texttt{users}, \texttt{tools}, and \texttt{bookings}, haversine and bounding-box spatial queries, and booking-overlap validation across active booking statuses.
   \item \textbf{Parity and Latency Benchmark Harness:} Evaluation routines (\texttt{run\_m4\_sandbox\_suite}, \texttt{run\_spatial\_scaling\_sweep}, and \texttt{format\_m4\_evaluation\_summary}) that verify exact result parity alongside latency and speedup measurements across dataset sizes.
   \item \textbf{Auditable Research Record:} A version-controlled repository and wiki history linking branches, commits, milestone tags, \texttt{AGENT-LOG.md} verification entries, and benchmark outputs to the written report.
 \end{itemize}
 
-The remainder of this report is organized as follows. Chapter~2 reviews background concepts and related work on spatial indexing, temporal interval overlap, and local sharing systems. Chapter~3 details the \texttt{ToolRent} architecture, spatial and booking-overlap logic, and experimental methodology. Chapter~4 presents the measured parity, latency, and edge-case results. Chapter~5 discusses the implications, trade-offs, and limitations of these findings, and Chapter~6 summarizes conclusions and directions for future work.
+The remainder of this report is organized as follows. Chapter~2 reviews background concepts and related work across 20 references on spatial indexing, temporal interval overlap, relational storage and concurrency, and peer-to-peer sharing systems. Chapter~3 details the \texttt{ToolRent} architecture, schema and indexes, spatial and booking-overlap logic, FastAPI endpoints, and experimental harness. Chapter~4 presents the measured parity, latency, and edge-case results. Chapter~5 discusses the implications, trade-offs, and limitations of these findings, and Chapter~6 summarizes conclusions and directions for future work.
 
 \chapter{Background and Related Work}
 
@@ -95,43 +127,60 @@ Understanding how spatial access methods, interval semantics, ordered relational
 
 \section{Spatial Data Models and Proximity Queries}
 
-Spatial data management studies how multi-dimensional and geographic objects—such as points, line segments, bounding boxes, and regions—are represented, stored, and queried efficiently \cite{samet1990spatial,gaede1998multidimensional,rigaux2002spatial}. In a local tool-sharing context, tools are associated with geographic locations, and users issue proximity or region queries to identify candidate items near a reference point or within a bounded neighborhood.
+Spatial data management studies how multi-dimensional and geographic objects---such as points, line segments, bounding boxes, and regions---are represented, stored, and queried efficiently \cite{samet1990spatial,gaede1998multidimensional,rigaux2002spatial}. In a local tool-sharing context, tools are associated with geographic locations, and users issue proximity or region queries to identify candidate items near a reference point or within a bounded neighborhood.
 
 \subsection{Geographic Distance, Filtering, and Result Parity}
 
 Evaluating spatial proximity involves both geometric representation and distance or region predicates. Geographic coordinates on or near the Earth's surface require care when translating angular latitude and longitude differences into ground distances, and spatial queries frequently distinguish between approximate spatial filtering and exact predicate evaluation \cite{rigaux2002spatial,jacox2007spatial}. A common pattern in spatial query processing is a two-stage \emph{filter-and-refine} workflow: an initial step narrows candidate records using an index, bounding box, or coarse spatial condition, and a refinement step evaluates the exact spatial or distance condition on candidate items \cite{rigaux2002spatial,jacox2007spatial}.
 
-A foundational correctness requirement of spatial indexing and query optimization is \emph{result parity} (or logical equivalence): accelerating or pruning candidate evaluation must not alter the set of qualifying items returned relative to an unindexed scan over the underlying data. If an index structure, bounding-box approximation, or predicate ordering drops valid matches or admits non-matching items, query latency improvements come at the cost of semantic errors. Consequently, evaluating spatial indexing requires verifying exact result equivalence alongside execution time.
+In practical radius search, the filter stage often projects a circular search area onto an axis-aligned latitude/longitude bounding box so relational indexes can evaluate range inequalities (\texttt{BETWEEN}) cheaply. Because a bounding box contains corner regions that lie farther from the center point than the requested radius $r$, the filter step produces a \emph{superset} of true matches. The refinement stage then applies an exact spherical or great-circle distance calculation (such as the haversine formula) to discard false positives in the corners. A foundational correctness requirement of spatial indexing and query optimization is \emph{result parity} (or logical equivalence): accelerating or pruning candidate evaluation must not alter the set of qualifying items returned relative to an unindexed scan over the underlying data. If an index structure, bounding-box approximation, or predicate ordering drops valid matches or admits non-matching items, query latency improvements come at the cost of semantic errors. Consequently, evaluating spatial indexing requires verifying exact result equivalence alongside execution time.
 
 \subsection{Hierarchical Bounding-Region Indexes: R-Trees and R*-Trees}
 
 Hierarchical bounding-region access methods organize spatial objects by grouping nearby items into minimum bounding rectangles (MBRs) or bounding regions and arranging those regions into a tree hierarchy \cite{guttman1984rtrees,manolopoulos2006rtrees}. In an R-tree, leaf entries point to spatial objects or data records, while internal nodes store bounding boxes that enclose all entries in their child subtrees \cite{guttman1984rtrees}. During a range or proximity query, the search algorithm checks whether a node's bounding box intersects or satisfies the query region; if a bounding box is disjoint from the search region, the entire subtree beneath that node can be pruned without inspecting its contents \cite{guttman1984rtrees,gaede1998multidimensional}.
 
-Because spatial objects and bounding boxes can overlap—and because nodes must split when capacity is exceeded—tree construction and node-splitting policies strongly affect search performance \cite{guttman1984rtrees,beckmann1990rstar}. When sibling bounding boxes overlap heavily, a query region may intersect multiple subtrees, forcing the search to traverse additional paths and reducing pruning effectiveness \cite{beckmann1990rstar,manolopoulos2006rtrees}.
+Because spatial objects and bounding boxes can overlap---and because nodes must split when capacity is exceeded---tree construction and node-splitting policies strongly affect search performance \cite{guttman1984rtrees,beckmann1990rstar}. When sibling bounding boxes overlap heavily, a query region may intersect multiple subtrees, forcing the search to traverse additional paths and reducing pruning effectiveness \cite{beckmann1990rstar,manolopoulos2006rtrees}. For example, in a metropolitan area where tool listings cluster tightly along residential corridors, naive quadratic or linear split heuristics can stretch bounding rectangles across wide, sparsely occupied gaps, increasing false-positive node visits during proximity searches.
 
 The R*-tree addresses these issues by introducing combined optimization criteria during node splits and forced reinsertion policies when a node overflows \cite{beckmann1990rstar}. Rather than optimizing a single heuristic in isolation, R*-tree split and reinsertion strategies aim to minimize overlap among bounding rectangles, reduce region perimeters (margins) to keep boxes compact and square-like, and defer splits via reinsertion so entries can settle into better-fitting regions \cite{beckmann1990rstar}. These refinements improve query performance on spatial workloads, but they also increase the computational work required during insertions and structural updates \cite{beckmann1990rstar,manolopoulos2006rtrees}.
 
 \subsection{Space Partitioning, Generalized Search Trees, and Spatial Joins}
 
-Alongside bounding-rectangle hierarchies, space-partitioning structures—such as quadtrees and related hierarchical decompositions—recursively divide space into quadrants or cells according to spatial distribution and resolution rules \cite{samet1984quadtrees,samet1990spatial}. Space-partitioning methods organize space itself into regular or adaptive cells rather than grouping objects solely by overlapping bounding envelopes, offering distinct trade-offs for point queries, region containment, and dynamic updates \cite{samet1984quadtrees,samet1990spatial,gaede1998multidimensional}.
+Alongside bounding-rectangle hierarchies, space-partitioning structures---such as quadtrees and related hierarchical decompositions---recursively divide space into quadrants or cells according to spatial distribution and resolution rules \cite{samet1984quadtrees,samet1990spatial}. Space-partitioning methods organize space itself into regular or adaptive cells rather than grouping objects solely by overlapping bounding envelopes, offering distinct trade-offs for point queries, region containment, and dynamic updates \cite{samet1984quadtrees,samet1990spatial,gaede1998multidimensional}. Because cell boundaries are disjoint, a point object belongs to a single leaf cell, though queries near cell borders may still inspect multiple neighboring partitions.
 
-More broadly, the Generalized Search Tree (GiST) provides an extensible balanced-tree template that abstracts tree traversal, split, and predicate-consistent search operations across diverse data types and access methods \cite{hellerstein1995gist}. Rather than hardcoding a single index structure for one domain, GiST shows how core search-tree mechanics can support spatial and other specialized predicates through well-defined consistency and penalty functions \cite{hellerstein1995gist}.
+More broadly, the Generalized Search Tree (GiST) provides an extensible balanced-tree template that abstracts tree traversal, split, and predicate-consistent search operations across diverse data types and access methods \cite{hellerstein1995gist}. Rather than hardcoding a single index structure for one domain, GiST shows how core search-tree mechanics can support spatial and other specialized predicates through well-defined consistency, union, and penalty functions \cite{hellerstein1995gist}.
 
-When queries combine spatial predicates across multiple sets or evaluate spatial relationships at scale, spatial join techniques further illustrate how indexing, partitioning, and candidate filtering interact with execution cost \cite{jacox2007spatial}. Across all of these spatial access methods, performance depends on dataset size, spatial skew and overlap, query selectivity, and the balance between read speed and write/update overhead \cite{gaede1998multidimensional,rigaux2002spatial,jacox2007spatial,manolopoulos2006rtrees}.
+When queries combine spatial predicates across multiple sets or evaluate spatial relationships at scale, spatial join techniques further illustrate how indexing, partitioning, and candidate filtering interact with execution cost \cite{jacox2007spatial}. Across all of these spatial access methods, performance depends on dataset size, spatial skew and overlap, query selectivity, and the balance between read speed and write/update overhead \cite{gaede1998multidimensional,rigaux2002spatial,jacox2007spatial,manolopoulos2006rtrees}. Table~\ref{tab:ch2-spatial-compare} contrasts these spatial indexing paradigms against the composite B-tree coordinate index baseline used in embedded SQLite schemas.
+
+\begin{table}[htbp]
+\centering
+\caption{Comparison of spatial access paradigms and their trade-offs for local proximity search.}
+\label{tab:ch2-spatial-compare}
+\begin{tabular}{p{3.0cm}p{3.4cm}p{3.7cm}p{3.7cm}}
+\toprule
+Access Method & Partitioning Strategy & Primary Strength & Key Trade-Off \\
+\midrule
+Composite B-tree \cite{bayer1972organization,comer1979ubiquitous} & Lexicographic order on \texttt{(lat, lon)} & Native in SQLite with zero extensions; fast prefix range scans & Weak pruning on second coordinate when first range is wide \\
+R-tree \cite{guttman1984rtrees,manolopoulos2006rtrees} & Overlapping minimum bounding rectangles (MBRs) & Direct 2D region pruning; dynamic updates & Overlap among MBRs can cause multi-path traversal \\
+R*-tree \cite{beckmann1990rstar} & MBRs with overlap, margin, and reinsertion heuristics & Improved pruning and tighter bounding regions & Higher insertion and split maintenance cost \\
+Quadtree \cite{samet1984quadtrees,samet1990spatial} & Disjoint recursive cell subdivision & Disjoint partitions simplify point containment & Border-straddling queries visit multiple cells; skew sensitivity \\
+GiST \cite{hellerstein1995gist} & Extensible balanced-tree predicate framework & Unifies spatial and custom key types cleanly & Engine support required beyond plain B-trees \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \subsection{Index Trade-Offs on Small and Cached Datasets}
 
-A recurring lesson in data management is that adding an index does not guarantee a speedup on every query or dataset size. Index lookups require traversing tree levels, evaluating index predicates, and potentially fetching heap or table rows, while write operations must maintain index entries alongside base records \cite{guttman1984rtrees,beckmann1990rstar,gaede1998multidimensional}. When a dataset is small or resides in memory or warm database/operating-system caches, a sequential scan over compact rows can complete very quickly, making index traversal and query-planning overhead comparable to—or occasionally larger than—a direct scan. Empirical measurement across dataset scales is therefore necessary to observe where indexing helps, stays neutral, or adds overhead.
+A recurring lesson in data management is that adding an index does not guarantee a speedup on every query or dataset size. Index lookups require traversing tree levels, evaluating index predicates, and potentially fetching heap or table rows, while write operations must maintain index entries alongside base records \cite{guttman1984rtrees,beckmann1990rstar,gaede1998multidimensional}. When a dataset is small or resides in memory or warm database/operating-system caches, a sequential scan over compact rows can complete very quickly, making index traversal and query-planning overhead comparable to---or occasionally larger than---a direct scan. Empirical measurement across dataset scales is therefore necessary to observe where indexing helps, stays neutral, or adds overhead.
 
 \section{Temporal Intervals and Booking-Overlap Constraints}
 
-Whereas spatial queries filter items over geographic locations, rental bookings govern exclusive access to physical items across time intervals. A physical tool—such as a saw, pressure washer, or specialty garden tool—cannot simultaneously be in two borrowers' hands during overlapping periods. Consequently, a reservation system must model time intervals cleanly and reject any booking request that conflicts with an existing reservation for the same tool.
+Whereas spatial queries filter items over geographic locations, rental bookings govern exclusive access to physical items across time intervals. A physical tool---such as a saw, pressure washer, or specialty garden tool---cannot simultaneously be in two borrowers' hands during overlapping periods. Consequently, a reservation system must model time intervals cleanly and reject any booking request that conflicts with an existing reservation for the same tool.
 
 \subsection{Interval Relations and Boundary Semantics}
 
-Foundational work on temporal intervals formalizes how two intervals relate to one another—such as occurring before, meeting at a boundary, overlapping partially, or containing one another—and demonstrates how endpoint definitions shape reasoning about temporal consistency \cite{allen1983temporal}. In reservation systems, subtle differences in endpoint interpretation can produce real correctness bugs if left ambiguous.
+Foundational work on temporal intervals formalizes how two intervals relate to one another---such as occurring before, meeting at a boundary, overlapping partially, or containing one another---and demonstrates how endpoint definitions shape reasoning about temporal consistency \cite{allen1983temporal}. In Allen's interval algebra, two intervals $I_1$ and $I_2$ exhibit one of thirteen mutually exclusive base relations (including \emph{before}, \emph{meets}, \emph{overlaps}, \emph{starts}, \emph{during}, \emph{finishes}, \emph{equals}, and their inverses) \cite{allen1983temporal}. Mapping those abstract relations onto SQL predicates requires explicit endpoint conventions.
 
-Consider two intervals for the same tool: an existing booking $[s_1, e_1)$ and a requested booking $[s_2, e_2)$, where $s$ denotes a start timestamp and $e$ denotes an end timestamp. Under a half-open interval convention $[s, e)$ with $s < e$, a new booking that starts at the exact instant an existing booking ends ($s_2 = e_1$) or ends at the exact instant an existing booking starts ($e_2 = s_1$) meets at the boundary without overlapping, allowing back-to-back handoffs if desired. By contrast, if intervals are treated as closed $[s, e]$, sharing an endpoint counts as an overlap. Any discrepancy between application validation logic, database constraints, and test expectations around endpoint equality can cause either false conflicts or unintended double-bookings.
+Consider two intervals for the same tool: an existing booking with start $s_1$ and end $e_1$, and a requested booking with start $s_2$ and end $e_2$. Under a \emph{half-open} interval convention $[s, e)$ with $s < e$, a new booking that starts at the exact instant an existing booking ends ($s_2 = e_1$) or ends at the exact instant an existing booking starts ($e_2 = s_1$) \emph{meets} at the boundary without overlapping, allowing back-to-back handoffs if desired. By contrast, if intervals are treated as \emph{closed} $[s, e]$ with inclusive comparisons ($s_1 \le e_2 \land e_1 \ge s_2$), sharing an endpoint counts as an overlap. Any discrepancy between application validation logic, database constraints, and test expectations around endpoint equality can cause either false conflicts or unintended double-bookings.
 
 Beyond touching boundaries, booking validation must account for multiple overlap geometries and invalid inputs:
 \begin{itemize}
@@ -144,33 +193,62 @@ Beyond touching boundaries, booking validation must account for multiple overlap
 
 \subsection{Time-Oriented Modeling and Interval Search Structures}
 
-Time-oriented relational data modeling emphasizes representing valid time, transaction time, and interval bounds explicitly so temporal predicates express intended semantics clearly rather than relying on ad-hoc string or date comparisons \cite{snodgrass2000developing}. In SQL and relational schemas, clear interval representations make overlap predicates easier to audit, test, and maintain as booking features evolve \cite{snodgrass2000developing}.
+Time-oriented relational data modeling emphasizes representing valid time, transaction time, and interval bounds explicitly so temporal predicates express intended semantics clearly rather than relying on ad-hoc string or date comparisons \cite{snodgrass2000developing}. In SQL and relational schemas, clear interval representations make overlap predicates easier to audit, test, and maintain as booking features evolve \cite{snodgrass2000developing}. In particular, storing ISO-8601 date strings (\texttt{YYYY-MM-DD}) allows lexicographic ordering to align with chronological ordering, provided format validation and check constraints enforce valid bounds.
 
-From an algorithmic standpoint, interval trees augment balanced search trees with interval endpoints and subtree maximum-endpoint summaries so overlap queries against a set of intervals can prune subtrees efficiently \cite{cormen2009introduction}. While small per-tool booking lists can often be checked directly or via indexed queries, understanding interval overlap algorithms and data structures clarifies how overlap checking behaves as reservation counts and query patterns grow \cite{allen1983temporal,snodgrass2000developing,cormen2009introduction}.
+From an algorithmic standpoint, interval trees augment balanced search trees with interval endpoints and subtree maximum-endpoint summaries so overlap queries against a set of intervals can prune subtrees efficiently \cite{cormen2009introduction}. While small per-tool booking lists can often be checked directly or via indexed queries on \texttt{(tool\_id)} and \texttt{(start\_date, end\_date)}, understanding interval overlap algorithms and data structures clarifies how overlap checking behaves as reservation counts and query patterns grow \cite{allen1983temporal,snodgrass2000developing,cormen2009introduction}.
 
 \section{Relational Storage, Query Planning, and Concurrency}
 
-Many local and prototype applications rely on relational databases to store structured entities—such as users, tools, and bookings—and enforce relational integrity. Understanding how ordered indexes, query planners, embedded engines, and concurrency controls operate helps explain both query latency and correctness under load.
+Many local and prototype applications rely on relational databases to store structured entities---such as users, tools, and bookings---and enforce relational integrity. Understanding how ordered indexes, query planners, embedded engines, and concurrency controls operate helps explain both query latency and correctness under load.
 
 \subsection{B-Trees, Access Path Selection, and Embedded Execution}
 
-Balanced multi-way search trees, originating with B-trees and widely realized as B+-trees in relational storage engines, organize ordered keys for logarithmic search, range scans, and sequential leaf traversal while keeping tree height low \cite{bayer1972organization,comer1979ubiquitous,cormen2009introduction}. Relational query optimizers estimate the cost of candidate access paths—such as a full table scan versus an index scan—using table size, predicate selectivity, and storage/index cost models \cite{selinger1979access}.
+Balanced multi-way search trees, originating with B-trees and widely realized as B+-trees in relational storage engines, organize ordered keys for logarithmic search, range scans, and sequential leaf traversal while keeping tree height low \cite{bayer1972organization,comer1979ubiquitous,cormen2009introduction}. Relational query optimizers estimate the cost of candidate access paths---such as a full table scan versus an index scan---using table size, predicate selectivity, and storage/index cost models \cite{selinger1979access}. Because composite B-tree indexes order keys lexicographically from left to right, range predicates on the leading column (\texttt{latitude}) can narrow scanned leaf pages directly, whereas range predicates on a trailing column (\texttt{longitude}) remain constrained by the selectivity of the leading bound.
 
-When a relational engine runs as an embedded library inside the application process rather than as a separate network service, queries avoid inter-process network hops and execute directly against local files and cached pages. On compact tables or small benchmark sweeps, queries may finish in fractions of a millisecond. In that sub-millisecond regime, small variations in warm vs. cold page caches, background system activity, loop or iteration counts, and measurement overhead can produce speedup ratios near $1.0\times$ or slight fluctuations across runs.
+When a relational engine runs as an embedded library inside the application process rather than as a separate network service, queries avoid inter-process network hops and execute directly against local files and cached pages. On compact tables or small benchmark sweeps, queries may finish in fractions of a millisecond. In that sub-millisecond regime, small variations in warm versus cold page caches, background system activity, loop or iteration counts, and measurement overhead can produce speedup ratios near $1.0\times$ or slight fluctuations across runs.
 
 \subsection{Transactions, Isolation Levels, and Booking Race Conditions}
 
 Correctness in a booking system is not solely a function of single-query logic; it also depends on how concurrent operations interact. Suppose two users simultaneously check availability for the same tool over overlapping dates and both submit booking requests. Without proper transactional coordination or conflict checks, a classic check-then-act race condition can allow both requests to succeed if neither sees the other's uncommitted or concurrent write.
 
-Foundational database transaction theory defines atomicity, consistency, isolation, and durability (ACID) and analyzes how concurrency control protocols—such as locking and serializability—prevent lost updates, dirty reads, and conflicting schedules \cite{bernstein1987concurrency,gray1992transaction}. Write-ahead logging and recovery architectures, exemplified by ARIES, further show how engines maintain consistent state and roll back incomplete work across transactions and failures \cite{mohan1992aries}.
+Foundational database transaction theory defines atomicity, consistency, isolation, and durability (ACID) and analyzes how concurrency control protocols---such as locking and serializability---prevent lost updates, dirty reads, and conflicting schedules \cite{bernstein1987concurrency,gray1992transaction}. Write-ahead logging and recovery architectures, exemplified by ARIES, further show how engines maintain consistent state and roll back incomplete work across transactions and failures \cite{mohan1992aries}.
 
-Subsequent work examining ANSI SQL isolation levels highlights how weaker isolation modes permit anomalies—such as non-repeatable reads or phantoms—when concurrent transactions read matching rows and insert or update conflicting records \cite{berenson1995critique}. For booking-overlap constraints, understanding isolation behavior is essential so that availability checks and booking writes remain consistent even when concurrent requests target the same tool.
+Subsequent work examining ANSI SQL isolation levels highlights how weaker isolation modes permit anomalies---such as non-repeatable reads or phantoms---when concurrent transactions read matching rows and insert or update conflicting records \cite{berenson1995critique}. Table~\ref{tab:ch2-temporal-concurrency} summarizes how interval semantics and concurrency concepts map to booking correctness concerns.
+
+\begin{table}[htbp]
+\centering
+\caption{Temporal and transactional concepts mapped to reservation correctness requirements.}
+\label{tab:ch2-temporal-concurrency}
+\begin{tabular}{p{3.6cm}p{4.8cm}p{5.4cm}}
+\toprule
+Concept & Mechanism / Property & Implication for Tool Reservations \\
+\midrule
+Interval Boundary Rule \cite{allen1983temporal} & Inclusive $[s,e]$ vs. half-open $[s,e)$ & Determines whether adjacent back-to-back dates conflict or pass \\
+Temporal Constraints \cite{snodgrass2000developing} & Explicit valid-time bounds and SQL checks & Rejects inverted ranges (\texttt{start\_date > end\_date}) at storage layer \\
+B-tree / Interval Lookup \cite{bayer1972organization,comer1979ubiquitous,cormen2009introduction} & Ordered or augmented interval indexing & Bounds overlap lookup cost as booking histories grow \\
+Isolation \& Locking \cite{bernstein1987concurrency,gray1992transaction,berenson1995critique} & Serializability, phantom prevention & Protects against concurrent check-then-act double-bookings \\
+Write-Ahead Logging \cite{mohan1992aries} & Atomic commit and rollback recovery & Keeps booking tables consistent after partial failures \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \section{Peer-to-Peer Sharing Systems and Research Synthesis}
 
 Peer-to-peer and sharing-economy platforms allow participants to share access to underutilized assets rather than relying exclusively on centralized inventory or individual ownership \cite{hamari2016sharing}. Research on collaborative consumption and sharing platforms notes that participation is shaped by practical utility, trust, cost savings, and platform coordination mechanisms \cite{hamari2016sharing}.
 
-Unlike digital file sharing or non-exclusive content access, physical tool sharing deals with tangible, location-bound items that require physical handoff and exclusive use during an agreed period. A borrower needs to find tools close enough to pick up and return conveniently, while both owner and borrower rely on accurate availability windows so schedules do not collide.
+Unlike digital file sharing or non-exclusive content access, physical tool sharing deals with tangible, location-bound items that require physical handoff and exclusive use during an agreed period. A borrower needs to find tools close enough to pick up and return conveniently, while both owner and borrower rely on accurate availability windows so schedules do not collide. If a platform promises reliable local availability but returns inconsistent spatial results or permits overlapping bookings, trust in the sharing workflow erodes quickly.
+
+\subsection{Spatial Query Cost, Selectivity, and Coordinate Bounds}
+
+In proximity search, query cost depends not only on index structure and dataset size, but also on how search radii and coordinate predicates interact with data distribution. A narrow radius around a dense cluster of items inspects fewer candidates than a wide radius or a sparse region where bounding-box bounds cover many records. Furthermore, translating metric distances into latitude and longitude bounds introduces geometric approximation: while latitude degrees correspond to nearly uniform north-south distances, longitudinal spacing narrows with increasing latitude as meridians converge toward the poles \cite{rigaux2002spatial,jacox2007spatial}.
+
+When an index is present on coordinate columns, the database planner must decide whether index range pruning reduces work compared to scanning table rows directly, and whether an outer refinement predicate (such as exact great-circle distance) still filters candidate rows after index or bounding-box retrieval \cite{selinger1979access,jacox2007spatial}. If an index exists but is not selected—or if both an existing schema index and a dynamically created experiment index interact with the query plan—observed latencies reflect the combined behavior of storage access, planner choice, and refinement evaluation.
+
+\subsection{Booking Lifecycle States and Constraint Enforcement Granularity}
+
+Beyond raw interval overlap, reservation systems must account for booking lifecycle states and where overlap constraints are enforced. A reservation typically moves through states such as pending, confirmed, cancelled, or completed, and only active reservations should block competing requests for the same item and time window. If cancelled or completed bookings remain treated as active blockers, availability shrinks artificially; conversely, if inactive or conflicting states are checked inconsistently across endpoints or helper functions, conflicting reservations can slip through \cite{allen1983temporal,snodgrass2000developing,gray1992transaction}.
+
+Enforcing constraints at both the application/domain layer and the relational storage layer provides complementary safeguards. Schema-level constraints---such as foreign keys, valid status sets, and ordering checks requiring a start bound not to exceed an end bound---protect database integrity even when queries run directly against tables, while domain-level checks and clear error semantics translate rule violations into predictable application responses \cite{snodgrass2000developing,bernstein1987concurrency,berenson1995critique}. Evaluating both spatial query behavior and reservation constraint enforcement together clarifies how a local sharing platform balances responsiveness and data integrity.
 
 \subsection{Synthesizing Spatial Indexing and Booking-Overlap Constraints}
 
@@ -195,8 +273,296 @@ Peer-to-Peer Sharing & Collaborative consumption and shared access to physical r
 \end{table}
 
 \chapter{Method}
-% Describe ToolRent's architecture, spatial queries/indexing,
-% booking-overlap validation, and experimental harness.
+
+To evaluate how spatial indexing and booking-overlap constraints affect query latency and correctness in a local peer-to-peer tool-sharing platform, we implemented and instrumented \texttt{ToolRent} as a controlled, reproducible experimental testbed. Rather than reasoning about proximity filtering, temporal interval rules, and embedded database behavior in the abstract, the prototype couples a relational SQLite schema, a Python domain layer, a FastAPI HTTP interface, an automated \texttt{pytest} verification suite, and a dedicated benchmarking harness.
+
+This chapter details the complete methodology behind the \texttt{ToolRent} prototype: (1)~the layered architecture and SQLite schema defined in \texttt{src/toolrent/db.py}; (2)~the spatial proximity search and great-circle distance calculation in \texttt{src/toolrent/tools.py}; (3)~the booking-overlap predicate, lifecycle states, and availability checks in \texttt{src/toolrent/bookings.py}; (4)~the FastAPI endpoint contracts and error-to-status mapping in \texttt{src/toolrent/api.py}; (5)~the seeding, edge-case, and spatial scaling benchmark harness in \texttt{src/toolrent/benchmarks.py}; and (6)~the test suite coverage and version-controlled governance workflow used across milestones.
+
+\section{System Architecture and Layered Design}
+
+\texttt{ToolRent} is implemented as a Python package (\texttt{src/toolrent/}) with a deliberately compact, single-process stack: FastAPI handles HTTP routing and request validation via Pydantic, SQLite provides embedded relational persistence without a separate database server daemon, and \texttt{pytest} exercises unit, integration, and benchmark tests against isolated temporary database files. Using an embedded database removes network round-trip variance between the application layer and storage engine during controlled latency experiments.
+
+The database file location is resolved dynamically via \texttt{\_db\_path()} in \texttt{src/toolrent/api.py}, which reads the \texttt{TOOLRENT\_DB\_PATH} environment variable and defaults to \texttt{toolrent.db}. During automated tests and benchmark sweeps, \texttt{monkeypatch.setenv("TOOLRENT\_DB\_PATH", str(db\_path))} or explicit \texttt{db\_path} arguments isolate each run in a fresh SQLite file under \texttt{tmp\_path} or a dedicated sweep directory. Every module that opens a connection for domain operations enables \texttt{PRAGMA foreign\_keys = ON} to enforce referential integrity across tables.
+
+\subsection{Package Structure and Module Responsibilities}
+
+The \texttt{toolrent} package divides responsibilities cleanly across five modules, summarized in Table~\ref{tab:ch3-modules}:
+
+\begin{table}[htbp]
+\centering
+\caption{Modules in the \texttt{src/toolrent/} package and their primary responsibilities.}
+\label{tab:ch3-modules}
+\begin{tabular}{p{4.3cm}p{9.5cm}}
+\toprule
+Module & Key Symbols and Responsibilities \\
+\midrule
+\texttt{src/toolrent/\_\_init\_\_.py} & Re-exports \texttt{init\_db} as the package entry point \\
+\texttt{src/toolrent/db.py} & Defines \texttt{DbPath}, \texttt{SCHEMA} (\texttt{users}, \texttt{tools}, \texttt{bookings}, and six secondary indexes), and idempotent \texttt{init\_db} \\
+\texttt{src/toolrent/tools.py} & Implements \texttt{haversine\_km}, tool CRUD (\texttt{create\_tool}, \texttt{get\_tool}, \texttt{update\_tool}, \texttt{delete\_tool}), \texttt{search\_tools\_within\_radius}, and \texttt{search\_available\_tools\_within\_radius} \\
+\texttt{src/toolrent/bookings.py} & Defines \texttt{BookingConflictError}, \texttt{\_VALID\_STATUSES}, \texttt{\_ACTIVE\_STATUSES}, \texttt{create\_booking}, \texttt{get\_booking}, \texttt{update\_booking\_status}, \texttt{list\_bookings\_for\_tool}, \texttt{list\_bookings\_for\_renter}, and \texttt{is\_tool\_available} \\
+\texttt{src/toolrent/api.py} & Defines FastAPI \texttt{app}, Pydantic request models, HTTP routes, and exception-to-status mapping \\
+\texttt{src/toolrent/benchmarks.py} & Implements \texttt{seed\_rental\_dataset}, \texttt{measure\_rental\_flow\_baseline}, \texttt{run\_repeated\_benchmarks}, booking edge-case runners, \texttt{run\_spatial\_query\_experiment}, \texttt{run\_spatial\_scaling\_sweep}, \texttt{run\_m4\_sandbox\_suite}, and report formatters \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Separation of Domain Logic and HTTP Transport}
+
+Keeping database queries and validation rules inside \texttt{tools.py} and \texttt{bookings.py}---rather than embedding SQL directly inside FastAPI handlers---serves two methodological goals. First, unit tests and microbenchmarks such as \texttt{run\_spatial\_query\_experiment} can call SQLite queries and Python functions directly without HTTP serialization overhead. Second, end-to-end tests and workflow benchmarks such as \texttt{measure\_rental\_flow\_baseline} can exercise the full FastAPI request/response pipeline via \texttt{fastapi.testclient.TestClient} while verifying HTTP status codes (\texttt{200}, \texttt{201}, \texttt{400}, \texttt{404}, \texttt{409}) against the exact same underlying domain logic.
+
+Furthermore, because \texttt{TestClient} runs inside the test process against the SQLite database pointed to by \texttt{TOOLRENT\_DB\_PATH}, experiments can observe how application-level validation, SQLite constraint checks, and HTTP error responses behave together along a single request path. Comparing direct function calls against HTTP endpoint calls also helps distinguish pure storage/query costs from request routing and response serialization overhead.
+
+\section{Relational Schema and Index Definitions}
+
+The relational data model is declared as a single SQL script (\texttt{SCHEMA}) inside \texttt{src/toolrent/db.py} and executed by \texttt{init\_db(db\_path)}. Before executing \texttt{SCHEMA}, \texttt{init\_db} ensures the parent directory exists via \texttt{path.parent.mkdir(parents=True, exist\_ok=True)} and turns on foreign-key enforcement with \texttt{PRAGMA foreign\_keys = ON}. Because every statement uses \texttt{IF NOT EXISTS}, repeated invocations of \texttt{init\_db} against an existing database are idempotent and leave existing rows and indexes intact.
+
+\subsection{Core Tables and Integrity Constraints}
+
+The schema models three core entities---participants (\texttt{users}), shareable equipment (\texttt{tools}), and time-bounded reservations (\texttt{bookings}):
+
+\begin{itemize}
+  \item \textbf{\texttt{users}:} Stores participant accounts with \texttt{id} (\texttt{INTEGER PRIMARY KEY}), \texttt{name} (\texttt{TEXT NOT NULL}), \texttt{email} (\texttt{TEXT NOT NULL UNIQUE}), and \texttt{created\_at} (\texttt{TEXT NOT NULL DEFAULT CURRENT\_TIMESTAMP}). The \texttt{UNIQUE} constraint on \texttt{email} prevents duplicate account registrations using the same email address.
+  \item \textbf{\texttt{tools}:} Stores equipment listings linked to an owning user via \texttt{owner\_id} (\texttt{FOREIGN KEY (owner\_id) REFERENCES users(id) ON DELETE CASCADE}). It records \texttt{title} (\texttt{TEXT NOT NULL}), \texttt{category} (\texttt{TEXT NOT NULL}), \texttt{latitude} (\texttt{REAL NOT NULL}), \texttt{longitude} (\texttt{REAL NOT NULL}), optional \texttt{description} (\texttt{TEXT}), and \texttt{created\_at}. Cascading deletes ensure removing a user cleans up owned tool rows consistently when foreign keys are enabled.
+  \item \textbf{\texttt{bookings}:} Links a \texttt{tool\_id} (\texttt{REFERENCES tools(id) ON DELETE CASCADE}) and a \texttt{renter\_id} (\texttt{REFERENCES users(id) ON DELETE CASCADE}) over \texttt{start\_date} and \texttt{end\_date} (\texttt{TEXT NOT NULL}), with \texttt{status} defaulting to \texttt{'pending'}. Two \texttt{CHECK} constraints enforce domain invariants directly inside SQLite: \texttt{CHECK (status IN ('pending', 'confirmed', 'cancelled', 'completed'))} restricts lifecycle values, and \texttt{CHECK (start\_date <= end\_date)} rejects inverted date ranges at the storage layer.
+\end{itemize}
+
+\begin{lstlisting}[language=SQL,caption={Complete SQLite schema and secondary index definitions from \texttt{src/toolrent/db.py}.}]
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS tools (
+    id INTEGER PRIMARY KEY,
+    owner_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    latitude REAL NOT NULL,
+    longitude REAL NOT NULL,
+    description TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS bookings (
+    id INTEGER PRIMARY KEY,
+    tool_id INTEGER NOT NULL,
+    renter_id INTEGER NOT NULL,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (tool_id) REFERENCES tools(id) ON DELETE CASCADE,
+    FOREIGN KEY (renter_id) REFERENCES users(id) ON DELETE CASCADE,
+    CHECK (status IN ('pending', 'confirmed', 'cancelled', 'completed')),
+    CHECK (start_date <= end_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tools_owner_id ON tools(owner_id);
+CREATE INDEX IF NOT EXISTS idx_tools_category ON tools(category);
+CREATE INDEX IF NOT EXISTS idx_tools_location ON tools(latitude, longitude);
+CREATE INDEX IF NOT EXISTS idx_bookings_tool_id ON bookings(tool_id);
+CREATE INDEX IF NOT EXISTS idx_bookings_renter_id ON bookings(renter_id);
+CREATE INDEX IF NOT EXISTS idx_bookings_dates ON bookings(start_date, end_date);
+\end{lstlisting}
+
+\subsection{Secondary Indexes and Index Naming in Experiments}
+
+\texttt{SCHEMA} declares six B-tree secondary indexes targeting common foreign-key joins, category filters, spatial coordinates, and date windows:
+\begin{enumerate}
+  \item \texttt{idx\_tools\_owner\_id ON tools(owner\_id)} accelerates owner-based lookups and foreign-key cascade checks.
+  \item \texttt{idx\_tools\_category ON tools(category)} supports category-filtered queries in \texttt{search\_tools\_within\_radius}.
+  \item \texttt{idx\_tools\_location ON tools(latitude, longitude)} indexes coordinate pairs on \texttt{tools} at initialization time.
+  \item \texttt{idx\_bookings\_tool\_id ON bookings(tool\_id)} supports per-tool booking listings and overlap scans.
+  \item \texttt{idx\_bookings\_renter\_id ON bookings(renter\_id)} supports renter history lookups.
+  \item \texttt{idx\_bookings\_dates ON bookings(start\_date, end\_date)} indexes reservation date intervals.
+\end{enumerate}
+
+Notice an important methodological detail between \texttt{db.py} and \texttt{benchmarks.py}: while \texttt{db.py} creates \texttt{idx\_tools\_location} on \texttt{(latitude, longitude)}, the spatial experiment in \texttt{run\_spatial\_query\_experiment} explicitly creates and drops a separate index named \texttt{idx\_tools\_lat\_lon} on \texttt{(latitude, longitude)}. Because \texttt{idx\_tools\_location} remains present from \texttt{init\_db} during both phases of \texttt{run\_spatial\_query\_experiment}, documenting both index names keeps the interpretation of unindexed-versus-indexed timings in Chapter~4 and Chapter~5 strictly accurate, rather than assuming \texttt{idx\_tools\_lat\_lon} is the sole coordinate index in the schema.
+
+\section{Tool Management, Distance Formula, and Spatial Search}
+
+All tool CRUD operations and application-level spatial radius queries reside in \texttt{src/toolrent/tools.py}. Every connection uses \texttt{sqlite3.Row} as its \texttt{row\_factory}, enables \texttt{PRAGMA foreign\_keys = ON}, and converts rows to plain Python dictionaries via \texttt{\_row\_to\_dict}.
+
+\subsection{Tool CRUD Operations}
+
+\begin{itemize}
+  \item \textbf{\texttt{create\_tool}:} Inserts a row into \texttt{tools} after casting \texttt{latitude} and \texttt{longitude} to \texttt{float}, then re-selects the created row by \texttt{cursor.lastrowid}. If the row cannot be retrieved, it raises \texttt{RuntimeError}.
+  \item \textbf{\texttt{get\_tool}:} Fetches a single tool by \texttt{id}, returning a dictionary if found or \texttt{None} if no row matches.
+  \item \textbf{\texttt{update\_tool}:} Returns \texttt{get\_tool(db\_path, tool\_id)} immediately when no updates are passed; otherwise validates field names against \texttt{\_UPDATABLE\_FIELDS = \{"title", "category", "latitude", "longitude", "description"\}}, raises \texttt{ValueError} on unsupported fields, builds a parameterized \texttt{UPDATE} statement (casting \texttt{latitude} and \texttt{longitude} to \texttt{float} when non-null), and returns the updated row or \texttt{None} if \texttt{cursor.rowcount == 0}.
+  \item \textbf{\texttt{delete\_tool}:} Executes \texttt{DELETE FROM tools WHERE id = ?} and returns \texttt{cursor.rowcount > 0}.
+\end{itemize}
+
+\subsection{Great-Circle Distance Calculation (\texttt{haversine\_km})}
+
+To evaluate geographic proximity over latitude/longitude pairs without external GIS dependencies, \texttt{src/toolrent/tools.py} implements the haversine great-circle distance formula using a spherical Earth radius of \texttt{EARTH\_RADIUS\_KM = 6371.0}:
+\begin{align}
+\phi_1 &= \operatorname{radians}(\text{lat}_1), \quad \phi_2 = \operatorname{radians}(\text{lat}_2), \\
+\Delta\phi &= \operatorname{radians}(\text{lat}_2 - \text{lat}_1), \quad \Delta\lambda = \operatorname{radians}(\text{lon}_2 - \text{lon}_1), \\
+a &= \sin^2\!\left(\frac{\Delta\phi}{2}\right) + \cos(\phi_1)\cos(\phi_2)\sin^2\!\left(\frac{\Delta\lambda}{2}\right), \\
+c &= 2 \cdot \operatorname{atan2}\!\left(\sqrt{a},\, \sqrt{1 - a}\right), \\
+d &= R \cdot c, \qquad R = 6371.0\,\texttt{km}.
+\end{align}
+
+In \texttt{src/toolrent/benchmarks.py}, the helper \texttt{\_haversine\_km} computes the algebraically equivalent expression using \texttt{2 * r * asin(sqrt(a))} with \texttt{r = 6371.0}. Both implementations compute spherical surface distance in kilometers so candidate points can be tested against a target \texttt{radius\_km} threshold.
+
+\subsection{Spatial Filtering Paths and Result Parity}
+
+\texttt{ToolRent} exercises spatial proximity filtering along three related paths:
+
+\begin{enumerate}
+  \item \textbf{Application-level radius search (\texttt{search\_tools\_within\_radius}):} Validates that \texttt{radius\_km >= 0} (raising \texttt{ValueError} when negative), queries \texttt{SELECT * FROM tools} (appending \texttt{WHERE category = ?} when \texttt{category} is provided), computes \texttt{haversine\_km} for each candidate row, keeps rows with \texttt{dist <= radius\_km}, records \texttt{distance\_km = round(dist, 4)}, and sorts matches in ascending order by \texttt{distance\_km}.
+  \item \textbf{Availability-filtered radius search (\texttt{search\_available\_tools\_within\_radius}):} First calls \texttt{search\_tools\_within\_radius} to identify spatially qualifying tools and then filters those candidates using \texttt{is\_tool\_available(db\_path, tool\_id=tool["id"], start\_date=start\_date, end\_date=end\_date)}. Tools with active overlapping bookings in \texttt{[start\_date, end\_date]} are excluded, while tools whose prior bookings were cancelled become eligible again.
+  \item \textbf{Benchmark bounding-box filter + haversine refinement (\texttt{run\_spatial\_query\_experiment}):} Computes latitude and longitude deltas from \texttt{radius\_km} and \texttt{center\_lat}:
+  \begin{equation}
+  \Delta\text{lat} = \frac{\text{radius\_km}}{111.0}, \qquad
+  \Delta\text{lon} = \frac{\text{radius\_km}}{111.0 \cdot \max(\cos(\operatorname{radians}(\text{center\_lat})), 0.1)},
+  \end{equation}
+  queries rows within the rectangular coordinate bounds via SQL \texttt{BETWEEN}, and refines candidates using \texttt{\_haversine\_km(...) <= radius\_km}.
+\end{enumerate}
+
+\begin{lstlisting}[language=Python,caption={Spatial bounding-box query and haversine refinement in \texttt{src/toolrent/benchmarks.py}.}]
+lat_delta = radius_km / 111.0
+lon_delta = radius_km / (111.0 * max(cos(radians(center_lat)), 0.1))
+
+rows = conn.execute(
+    """
+    SELECT id, latitude, longitude
+    FROM tools
+    WHERE latitude BETWEEN ? AND ?
+      AND longitude BETWEEN ? AND ?
+    """,
+    (
+        center_lat - lat_delta,
+        center_lat + lat_delta,
+        center_lon - lon_delta,
+        center_lon + lon_delta,
+    ),
+).fetchall()
+matched = [
+    row[0]
+    for row in rows
+    if _haversine_km(center_lat, center_lon, float(row[1]), float(row[2]))
+    <= radius_km
+]
+\end{lstlisting}
+
+Because both phases of \texttt{run\_spatial\_query\_experiment} apply the same SQL \texttt{BETWEEN} bounds and the same \texttt{\_haversine\_km(...) <= radius\_km} refinement predicate over the same rows, exact match parity (\texttt{unindexed\_match\_count == indexed\_match\_count} and \texttt{all\_rows\_matched}) serves as a direct correctness check against query/index mismatches.
+
+\section{Booking-Overlap Constraints and Lifecycle Rules}
+
+Reservation validation and status management are implemented in \texttt{src/toolrent/bookings.py}. The module defines four valid statuses (\texttt{\_VALID\_STATUSES = frozenset(\{"pending", "confirmed", "cancelled", "completed"\})}) and treats two of them as active blockers for new reservations (\texttt{\_ACTIVE\_STATUSES = ("pending", "confirmed")}).
+
+\subsection{Inclusive Overlap Predicate}
+
+When \texttt{create\_booking} is invoked with a status in \texttt{\_ACTIVE\_STATUSES}, it checks whether any existing active booking for the same \texttt{tool\_id} intersects the requested \texttt{[start\_date, end\_date]} window:
+
+\begin{lstlisting}[language=SQL,caption={Overlap check executed in \texttt{create\_booking} and \texttt{is\_tool\_available}.}]
+SELECT id FROM bookings
+WHERE tool_id = ?
+  AND status IN ('pending', 'confirmed')
+  AND start_date <= ?
+  AND end_date >= ?
+\end{lstlisting}
+
+Parameters are bound as \texttt{(tool\_id, end\_date, start\_date)}. Thus, an existing booking $[s_1, e_1]$ conflicts with a requested booking $[s_2, e_2]$ whenever:
+\begin{equation}
+s_1 \le e_2 \quad \text{and} \quad e_1 \ge s_2.
+\end{equation}
+Because both inequalities are inclusive ($\le$ and $\ge$), two active bookings that share even a single boundary date (for example, one ending on \texttt{2027-06-15} and another starting on \texttt{2027-06-15}) satisfy the overlap predicate and raise \texttt{BookingConflictError}, which subclasses \texttt{ValueError}. If an earlier booking is updated to \texttt{cancelled} or \texttt{completed} via \texttt{update\_booking\_status}, it is no longer in \texttt{(\textquotesingle pending\textquotesingle, \textquotesingle confirmed\textquotesingle)} and ceases to block subsequent bookings over those dates.
+
+\subsection{Availability Check and Listing Queries}
+
+\begin{itemize}
+  \item \textbf{\texttt{is\_tool\_available}:} Explicitly checks \texttt{if start\_date > end\_date: raise ValueError("start\_date must be on or before end\_date")}, then executes the same overlap predicate with \texttt{SELECT 1 ... LIMIT 1}, returning \texttt{True} if no conflicting row exists and \texttt{False} otherwise.
+  \item \textbf{\texttt{update\_booking\_status}:} Validates \texttt{status in \_VALID\_STATUSES} (raising \texttt{ValueError} otherwise), updates the row in \texttt{bookings}, and returns the refreshed record (or \texttt{None} if \texttt{cursor.rowcount == 0}). Because this helper validates membership in \texttt{\_VALID\_STATUSES} rather than enforcing a restricted state-transition graph, tests and workflow runners can transition bookings across valid states such as \texttt{pending} $\rightarrow$ \texttt{confirmed} $\rightarrow$ \texttt{completed} or \texttt{pending} $\rightarrow$ \texttt{cancelled}.
+  \item \textbf{\texttt{list\_bookings\_for\_tool} and \texttt{list\_bookings\_for\_renter}:} Return all bookings matching \texttt{tool\_id} or \texttt{renter\_id}, ordered deterministically by \texttt{start\_date ASC, id ASC}.
+\end{itemize}
+
+\section{FastAPI Endpoint Contracts and Error Mapping}
+
+\texttt{src/toolrent/api.py} wraps the persistence and domain modules in a FastAPI application (\texttt{app = FastAPI(title="ToolRent API")}) using four Pydantic request schemas: \texttt{UserCreate}, \texttt{ToolCreate}, \texttt{BookingCreate}, and \texttt{BookingStatusUpdate}. Table~\ref{tab:ch3-endpoints} lists every HTTP route and its behavior.
+
+\begin{table}[htbp]
+\centering
+\caption{FastAPI endpoints exposed in \texttt{src/toolrent/api.py}.}
+\label{tab:ch3-endpoints}
+\begin{tabular}{p{1.2cm}p{4.3cm}p{2.0cm}p{5.9cm}}
+\toprule
+Method & Path & Success Code & Behavior and Error Mapping \\
+\midrule
+\texttt{GET} & \texttt{/health} & \texttt{200} & Returns \texttt{\{"status": "ok"\}} \\
+\texttt{POST} & \texttt{/users} & \texttt{201} & Inserts user from \texttt{UserCreate(name, email)} \\
+\texttt{POST} & \texttt{/tools} & \texttt{201} & Calls \texttt{create\_tool}; \texttt{ValueError} $\rightarrow$ \texttt{400} \\
+\texttt{GET} & \texttt{/tools/search} & \texttt{200} & Calls \texttt{search\_tools\_within\_radius}; \texttt{ValueError} $\rightarrow$ \texttt{400} \\
+\texttt{GET} & \texttt{/tools/available} & \texttt{200} & Calls \texttt{search\_available\_tools\_within\_radius}; \texttt{ValueError} $\rightarrow$ \texttt{400} \\
+\texttt{GET} & \texttt{/tools/\{tool\_id\}/availability} & \texttt{200} & Returns \texttt{\{"available": bool\}}; \texttt{ValueError} $\rightarrow$ \texttt{400} \\
+\texttt{POST} & \texttt{/bookings} & \texttt{201} & Calls \texttt{create\_booking}; conflict/overlap $\rightarrow$ \texttt{409}, other \texttt{ValueError} $\rightarrow$ \texttt{400}, \texttt{IntegrityError} $\rightarrow$ \texttt{404} \\
+\texttt{GET} & \texttt{/bookings/tool/\{tool\_id\}} & \texttt{200} & Lists bookings for \texttt{tool\_id} \\
+\texttt{GET} & \texttt{/bookings/renter/\{renter\_id\}} & \texttt{200} & Lists bookings for \texttt{renter\_id} \\
+\texttt{PATCH} & \texttt{/bookings/\{booking\_id\}/status} & \texttt{200} & Calls \texttt{update\_booking\_status}; \texttt{ValueError} $\rightarrow$ \texttt{400} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In \texttt{create\_booking\_endpoint}, \texttt{ValueError} exceptions are inspected case-insensitively: if the message contains \texttt{"overlap"} or \texttt{"conflict"}, the endpoint raises HTTP \texttt{409} (Conflict); otherwise it raises HTTP \texttt{400}. Database-level \texttt{sqlite3.IntegrityError} exceptions (such as foreign-key failures on nonexistent \texttt{tool\_id} or \texttt{renter\_id}, or \texttt{CHECK} violations on \texttt{start\_date <= end\_date}) are mapped to HTTP \texttt{404} with the detail message \texttt{"Referenced tool or renter not found"}.
+
+\section{Benchmarking and Evaluation Harness}
+
+\texttt{src/toolrent/benchmarks.py} provides repeatable seeding, workflow latency baselines, edge-case validation, spatial scaling sweeps, and markdown/text report formatting.
+
+\subsection{Deterministic Dataset Seeding (\texttt{seed\_rental\_dataset})}
+
+\texttt{seed\_rental\_dataset(db\_path, tool\_count=25)} inserts two owners (\texttt{Seed Owner A}, \texttt{Seed Owner B}) and two renters (\texttt{Seed Renter 1}, \texttt{Seed Renter 2}), then creates \texttt{tool\_count} tools alternating owners and categories (\texttt{"Power Tools"} for even indices, \texttt{"Hand Tools"} for odd indices). Coordinates step linearly away from Westminster, California:
+\begin{equation}
+\text{latitude}_i = 33.7592 + 0.001 \cdot i, \qquad
+\text{longitude}_i = -117.9973 - 0.001 \cdot i,
+\end{equation}
+for $i = 0, 1, \dots, \text{tool\_count} - 1$. Because coordinates advance by $0.001^\circ$ per tool, the first subset of tools sits tightly clustered near the origin while larger values of \texttt{tool\_count} spread tools outward past a $10.0\,\texttt{km}$ radius---which is why match counts plateau once additional seeded tools lie beyond the search radius.
+
+\subsection{Milestone~3 Rental-Flow Baseline and Repeated Runs}
+
+\texttt{measure\_rental\_flow\_baseline} times two HTTP operations via \texttt{time.perf\_counter()}:
+\begin{itemize}
+  \item A \texttt{GET /tools/available} query centered at $(33.7592, -117.9973)$ with \texttt{radius\_km = 15.0} for \texttt{2027-01-10} to \texttt{2027-01-12}, asserting HTTP \texttt{200} and that \texttt{tool\_id} appears in the results.
+  \item A \texttt{POST /bookings} call for the same dates, asserting HTTP \texttt{201}.
+\end{itemize}
+It then posts an overlapping booking (\texttt{2027-01-11} to \texttt{2027-01-14}) asserting HTTP \texttt{409}, cancels the first booking (\texttt{PATCH /bookings/\{booking\_id\}/status} with \texttt{"cancelled"}), and rebooks the overlapping window asserting HTTP \texttt{201}. \texttt{run\_repeated\_benchmarks} repeats this flow across \texttt{iterations} runs (rotating through seeded \texttt{tool\_ids}) and computes mean and $p_{95}$ latencies via \texttt{\_percentile(values, 95)}, while \texttt{get\_rental\_flow\_summary} tallies bookings per status (\texttt{pending}, \texttt{confirmed}, \texttt{completed}, \texttt{cancelled}).
+
+\subsection{Milestone~4 Edge-Case Suite and Spatial Scaling Sweep}
+
+Milestone~4 evaluation combines three orchestrators:
+\begin{itemize}
+  \item \textbf{\texttt{run\_booking\_overlap\_edge\_cases}:} Creates a base booking (\texttt{2027-04-10} to \texttt{2027-04-15}), verifies exact overlap rejection (\texttt{409}), verifies partial overlap rejection (\texttt{2027-04-14} to \texttt{2027-04-18}, \texttt{409}), cancels the booking, and verifies rebooking (\texttt{201}).
+  \item \textbf{\texttt{run\_booking\_lifecycle\_edge\_cases}:} Tests an adjacent booking starting on the prior end date (\texttt{2027-06-15} to \texttt{2027-06-17}, accepting \texttt{200}, \texttt{201}, or \texttt{409}), nonexistent entity IDs (\texttt{999999}, accepting \texttt{400}, \texttt{404}, or \texttt{422}), and an invalid status (\texttt{"not\_a\_real\_status"}, accepting \texttt{400}, \texttt{409}, or \texttt{422}).
+  \item \textbf{\texttt{run\_m4\_sandbox\_suite} and \texttt{run\_spatial\_scaling\_sweep}:} Combine the edge-case suites with \texttt{run\_spatial\_query\_experiment} across \texttt{tool\_counts = [50, 250, 1000]}, center $(33.7592, -117.9897)$, \texttt{radius\_km = 10.0}, and \texttt{iterations = 5}. \texttt{format\_m4\_evaluation\_summary} computes \texttt{spatial\_parity}, \texttt{all\_rows\_matched}, and \texttt{speedup\_ratios = unindexed\_mean\_ms / indexed\_mean\_ms} alongside a Markdown summary table.
+\end{itemize}
+
+\section{Test Suite Coverage and Governance Workflow}
+
+Automated verification spans 12 test modules in \texttt{tests/}, summarized in Table~\ref{tab:ch3-tests}, reaching 30 passing \texttt{pytest} tests at the Milestone~4 baseline (\texttt{v0.4-m4-spatial-sweep}, commit \texttt{d188eba1}).
+
+\begin{table}[htbp]
+\centering
+\caption{Automated test modules in \texttt{tests/} and the behaviors each verifies.}
+\label{tab:ch3-tests}
+\begin{tabular}{p{5.5cm}p{8.3cm}}
+\toprule
+Test File & Verified Scope \\
+\midrule
+\texttt{tests/test\_db.py} & Table creation, idempotent \texttt{init\_db}, foreign-key rejection \\
+\texttt{tests/test\_tools.py} & Tool CRUD, unknown owner rejection, haversine radius sorting, zero/negative radius, category filter, 250-tool latency check, available-tool filtering \\
+\texttt{tests/test\_bookings.py} & Booking CRUD, overlap conflicts, cancelled bookings, invalid date ranges/IDs, tool/renter listings, \texttt{is\_tool\_available} \\
+\texttt{tests/test\_api.py} & \texttt{/health}, \texttt{/users}, \texttt{/tools}, \texttt{/tools/available}, \texttt{/bookings}, HTTP \texttt{409} conflict \\
+\texttt{tests/test\_m3\_*.py} (5 files) & Seeded rental-flow baseline, workflow lifecycle and adjacent dates, summary formatting, repeated mean/$p_{95}$ benchmarks, report formatting \\
+\texttt{tests/test\_m4\_*.py} (5 files) & Overlap edge cases, lifecycle edge cases, sandbox suite, single-scale spatial experiment parity, multi-scale spatial scaling sweep, summary table formatting \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All development follows a documented Git and wiki workflow: work is isolated on issue-scoped branches (\texttt{<issue-number>-<slug>}), merged into \texttt{main} with \texttt{--no-ff} merges, tagged at milestones (including \texttt{v0.4-m4-spatial-sweep} at commit \texttt{d188eba1}), and recorded in \texttt{AGENT-LOG.md} alongside the \texttt{ToolRent.wiki} pages (\texttt{Home.md}, \texttt{Results.md}, and \texttt{Log.md}).
 
 \chapter{Results}
 % Present measured latencies, match parity, speedup ratios, and edge-case
