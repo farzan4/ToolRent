@@ -565,8 +565,332 @@ Test File & Verified Scope \\
 All development follows a documented Git and wiki workflow: work is isolated on issue-scoped branches (\texttt{<issue-number>-<slug>}), merged into \texttt{main} with \texttt{--no-ff} merges, tagged at milestones (including \texttt{v0.4-m4-spatial-sweep} at commit \texttt{d188eba1}), and recorded in \texttt{AGENT-LOG.md} alongside the \texttt{ToolRent.wiki} pages (\texttt{Home.md}, \texttt{Results.md}, and \texttt{Log.md}).
 
 \chapter{Results}
-% Present measured latencies, match parity, speedup ratios, and edge-case
-% results from reproducible runs.
+
+This chapter presents the empirical results of evaluating \texttt{ToolRent} across automated \texttt{pytest} verification, relational schema and foreign-key enforcement, booking-overlap and lifecycle edge-case suites, FastAPI rental-flow benchmarks, and multi-scale SQLite spatial sweeps. All baseline milestone claims in this chapter are anchored to Milestone~4 on \texttt{main} at tag \texttt{v0.4-m4-spatial-sweep} (commit \texttt{d188eba1}), recorded on \texttt{2026-12-13}, pairing correctness and result-set parity checks with latency and speedup measurements across controlled configurations[cite: 1].
+
+To maintain strict scientific traceability, every metric in this chapter comes directly from your recorded Milestone~4 results summary, verified test assertions, and benchmark harness logic. No unverified timing columns or fabricated numbers are introduced.
+
+\section{Overview of Milestone~4 Verification and Sweep Outcomes}
+
+Across the test and evaluation suites developed through Milestone~4, \texttt{ToolRent} was evaluated along two complementary dimensions: \emph{correctness} (schema integrity, foreign-key and check constraints, spatial radius filtering, unindexed-versus-indexed match parity, booking-overlap enforcement, and lifecycle status behavior) and \emph{latency} (workflow timing, repeated benchmark mean and $p_{95}$ timing, and unindexed-versus-indexed spatial sweep latency and speedup ratios).
+
+At the \texttt{2026-12-13} Milestone~4 baseline on \texttt{main} (commit \texttt{d188eba1}, tag \texttt{v0.4-m4-spatial-sweep})[cite: 1]:
+\begin{itemize}
+  \item Running \texttt{python -m pytest -q} completed in \texttt{0.94s} with \texttt{30 passed, 1 warning}[cite: 1].
+  \item \texttt{run\_m4\_sandbox\_suite} reported \texttt{all\_passed: True} and \texttt{spatial\_parity: True}[cite: 1].
+  \item \texttt{run\_spatial\_scaling\_sweep} ran across \texttt{tool\_counts = [50, 250, 1000]} with \texttt{center\_lat = 33.7592}, \texttt{center\_lon = -117.9897}, \texttt{radius\_km = 10.0}, and \texttt{iterations = 5} on temporary SQLite databases[cite: 1].
+  \item Indexed and unindexed radius queries returned identical match counts (\texttt{50} at 50 tools, \texttt{66} at 250 tools, and \texttt{66} at 1,000 tools) with full row-level match parity (\texttt{all\_rows\_matched: True}) at every scale[cite: 1].
+  \item Mean spatial query latencies remained below $0.100\,\texttt{ms}$ across all tested scales (\texttt{0.057 ms} vs. \texttt{0.058 ms} at 50 tools; \texttt{0.096 ms} vs. \texttt{0.096 ms} at 250 tools; \texttt{0.096 ms} vs. \texttt{0.100 ms} at 1,000 tools), yielding speedup ratios near $1.0\times$ (\texttt{0.993}, \texttt{1.001}, and \texttt{0.964})[cite: 1].
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Milestone~4 baseline evaluation outcomes recorded on \texttt{2026-12-13} on \texttt{main} at tag \texttt{v0.4-m4-spatial-sweep} (commit \texttt{d188eba1})[cite: 1].}
+\label{tab:ch4-overview}
+\begin{tabular}{p{4.5cm}p{9.3cm}}
+\toprule
+Evaluation Dimension & Recorded Baseline Outcome \\
+\midrule
+Repository Anchor & Commit \texttt{d188eba1}, tag \texttt{v0.4-m4-spatial-sweep} on \texttt{main} (recorded \texttt{2026-12-13}) \\
+Automated Test Suite & \texttt{python -m pytest -q}: \texttt{30 passed, 1 warning} in \texttt{0.94s} \\
+Sandbox Suite (\texttt{run\_m4\_sandbox\_suite}) & \texttt{all\_passed: True}; \texttt{spatial\_parity: True} \\
+Spatial Sweep Conditions & \texttt{tool\_counts = [50, 250, 1000]}, \texttt{center\_lat = 33.7592}, \texttt{center\_lon = -117.9897}, \texttt{radius\_km = 10.0}, \texttt{iterations = 5} on temporary SQLite DBs \\
+Spatial Match Parity & \texttt{all\_rows\_matched: True} (\texttt{50/50}, \texttt{66/66}, and \texttt{66/66} matches) \\
+Spatial Mean Latencies & \texttt{0.057 ms} / \texttt{0.058 ms} (50 tools), \texttt{0.096 ms} / \texttt{0.096 ms} (250 tools), \texttt{0.096 ms} / \texttt{0.100 ms} (1,000 tools) \\
+Observed Speedup Ratios & \texttt{0.993} (50 tools), \texttt{1.001} (250 tools), \texttt{0.964} (1,000 tools)[cite: 1] \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+These results establish a clear empirical baseline for Milestone~4: spatial indexing in the SQLite sweep preserved exact result parity across all scales without introducing mismatches, while query latencies stayed sub-millisecond with speedup ratios right around $1.0\times$ (\texttt{0.993}, \texttt{1.001}, and \texttt{0.964})[cite: 1]. The sections that follow break down each part of the evaluation in detail.
+
+\section{Relational Schema, Constraints, and Spatial Search Correctness}
+
+Before analyzing timing and speedup ratios, we examine how database schema initialization, foreign-key and check constraints, haversine distance filtering, category filtering, and availability-filtered radius search behave across standard inputs and edge cases.
+
+\subsection{Schema Initialization, Foreign Keys, and Check Constraints}
+
+In \texttt{src/toolrent/db.py}, \texttt{init\_db} initializes the \texttt{users}, \texttt{tools}, and \texttt{bookings} tables together with six secondary indexes (\texttt{idx\_tools\_owner\_id}, \texttt{idx\_tools\_category}, \texttt{idx\_tools\_location}, \texttt{idx\_bookings\_tool\_id}, \texttt{idx\_bookings\_renter\_id}, and \texttt{idx\_bookings\_dates}). Tests in \texttt{tests/test\_db.py} verify three foundational database properties:
+\begin{enumerate}
+  \item \textbf{Required table creation (\texttt{test\_init\_db\_creates\_required\_tables}):} Running \texttt{init\_db} on a new SQLite file in \texttt{tmp\_path} creates \texttt{users}, \texttt{tools}, and \texttt{bookings}.
+  \item \textbf{Idempotent re-initialization (\texttt{test\_init\_db\_is\_idempotent}):} Calling \texttt{init\_db} repeatedly on the same database path succeeds without error and preserves all required tables.
+  \item \textbf{Foreign-key enforcement (\texttt{test\_init\_db\_rejects\_invalid\_foreign\_keys}):} Enabling \texttt{PRAGMA foreign\_keys = ON} and attempting to insert a tool with a nonexistent \texttt{owner\_id} (such as \texttt{999}) raises \texttt{sqlite3.IntegrityError}.
+\end{enumerate}
+
+Database-level constraints are also verified in \texttt{tests/test\_bookings.py}, where attempting to insert a booking with an inverted date range (\texttt{start\_date = "2026-12-20"} and \texttt{end\_date = "2026-12-18"}, violating \texttt{CHECK (start\_date <= end\_date)}) or a nonexistent \texttt{tool\_id} (\texttt{9999}, violating the foreign key) raises \texttt{sqlite3.IntegrityError}.
+
+\subsection{Tool CRUD, Radius Filtering, Distance Ordering, and Boundary Cases}
+
+In \texttt{src/toolrent/tools.py}, \texttt{create\_tool}, \texttt{get\_tool}, \texttt{update\_tool}, and \texttt{delete\_tool} manage tool listings, while \texttt{search\_tools\_within\_radius} (using \texttt{haversine\_km} with \texttt{EARTH\_RADIUS\_KM = 6371.0}) and \texttt{search\_available\_tools\_within\_radius} perform proximity and availability queries. Across \texttt{tests/test\_tools.py}, functional and edge-case tests verify:
+\begin{itemize}
+  \item \textbf{CRUD lifecycle and missing/invalid records:} Creating a tool stores \texttt{owner\_id}, \texttt{title}, \texttt{category}, \texttt{latitude}, \texttt{longitude}, and optional \texttt{description}; looking up a missing tool ID (\texttt{9999}) returns \texttt{None}; creating a tool with an unknown \texttt{owner\_id} (\texttt{999}) raises \texttt{sqlite3.IntegrityError}; updating fields (\texttt{title}, \texttt{description}) updates only requested fields while keeping other attributes intact; and deleting a tool returns \texttt{True} on the first call, deletes the record, and returns \texttt{False} on a second call.
+  \item \textbf{Radius inclusion and ascending distance sort:} Around origin $(33.7592, -117.9973)$ with a $15.0\,\texttt{km}$ radius, nearby tools are returned ordered from nearest to farthest by distance while a distant tool outside the radius is excluded.
+  \item \textbf{Zero radius (\texttt{radius\_km = 0.0}):} Searching with \texttt{radius\_km = 0.0} at $(33.7592, -117.9973)$ returns only the tool situated at the exact origin coordinate.
+  \item \textbf{Negative radius rejection:} Passing \texttt{radius\_km = -1.0} raises \texttt{ValueError}.
+  \item \textbf{Category filtering:} Filtering by \texttt{category = "Saws"} within a $10.0\,\texttt{km}$ radius returns only matching tools in that category.
+  \item \textbf{Availability-aware spatial filtering:} \texttt{search\_available\_tools\_within\_radius} excludes a nearby booked tool during an overlapping date range (\texttt{2026-12-21} to \texttt{2026-12-22} against an active \texttt{2026-12-20} to \texttt{2026-12-23} booking), and once that booking is updated to \texttt{"cancelled"}, the previously booked tool becomes available again in subsequent searches.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Schema and spatial search behaviors verified in \texttt{tests/test\_db.py} and \texttt{tests/test\_tools.py}.}
+\label{tab:ch4-schema-spatial-cases}
+\begin{tabular}{p{4.4cm}p{4.5cm}p{4.9cm}}
+\toprule
+Test / Case Category & Target Function / SQL & Verified Behavior \\
+\midrule
+Table creation \& idempotency & \texttt{init\_db} & Creates \texttt{users}, \texttt{tools}, \texttt{bookings}; safe on repeated calls \\
+Foreign-key integrity & \texttt{PRAGMA foreign\_keys = ON} & Rejects unknown \texttt{owner\_id} with \texttt{sqlite3.IntegrityError} \\
+Tool CRUD \& deletion & \texttt{create\_tool}, \texttt{get\_tool}, \texttt{update\_tool}, \texttt{delete\_tool} & Persists, updates selective fields, returns \texttt{None} or \texttt{False} when absent \\
+Radius \& distance order & \texttt{search\_tools\_within\_radius} & Includes in-radius tools sorted by distance; excludes out-of-radius tools \\
+Zero vs. negative radius & \texttt{search\_tools\_within\_radius} & \texttt{0.0} returns exact-origin match; \texttt{-1.0} raises \texttt{ValueError} \\
+Category + availability filter & \texttt{search\_available\_tools\_within\_radius} & Filters by category and excludes active overlapping bookings; restores on cancel \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Booking-Overlap Constraints and Lifecycle Edge Cases}
+
+Preventing conflicting reservations on the same physical tool while supporting valid bookings, cancellations, and status updates is a core correctness requirement of \texttt{ToolRent}.
+
+\subsection{Overlap Detection, Cancellation Release, and Availability Checks}
+
+In \texttt{src/toolrent/bookings.py}, \texttt{create\_booking} and \texttt{is\_tool\_available} treat \texttt{"pending"} and \texttt{"confirmed"} as active statuses (\texttt{\_ACTIVE\_STATUSES = ("pending", "confirmed")}) and check whether an existing active booking on the same \texttt{tool\_id} satisfies:
+\begin{equation}
+\text{start\_date}_{\text{existing}} \le \text{end\_date}_{\text{requested}} \quad \text{and} \quad \text{end\_date}_{\text{existing}} \ge \text{start\_date}_{\text{requested}}.
+\end{equation}
+
+Across \texttt{tests/test\_bookings.py}, \texttt{tests/test\_api.py}, and \texttt{run\_booking\_overlap\_edge\_cases} in \texttt{src/toolrent/benchmarks.py}, the test suite verifies:
+\begin{itemize}
+  \item \textbf{Booking creation and retrieval:} Creating a booking defaults \texttt{status} to \texttt{"pending"} and returns a record with an assigned \texttt{id} retrievable via \texttt{get\_booking}.
+  \item \textbf{Overlapping active booking conflict:} Attempting to book a tool over an overlapping date window while an active booking exists raises \texttt{BookingConflictError} in direct calls and returns HTTP \texttt{409} via \texttt{POST /bookings}.
+  \item \textbf{Cancellation release:} Updating an active booking's status to \texttt{"cancelled"} via \texttt{update\_booking\_status} or \texttt{PATCH /bookings/\{booking\_id\}/status} removes it from active status checks, allowing a subsequent booking over the previously reserved dates to succeed (returning a new booking ID and HTTP \texttt{201} in the edge-case and baseline suites).
+  \item \textbf{Ordering and availability checks:} \texttt{list\_bookings\_for\_tool} and \texttt{list\_bookings\_for\_renter} order bookings by \texttt{start\_date ASC, id ASC}; \texttt{is\_tool\_available} returns \texttt{True} when open, \texttt{False} during an active overlapping window, \texttt{True} for a non-overlapping window, and \texttt{True} after cancellation.
+\end{itemize}
+
+\subsection{Lifecycle Transitions, Adjacent Windows, and Edge-Case Runners}
+
+Additional Milestone~3 and Milestone~4 tests and harness functions examine lifecycle progression and boundary edge cases:
+\begin{itemize}
+  \item \textbf{Status progression and summary tallies (\texttt{tests/test\_m3\_booking\_workflow.py}, \texttt{tests/test\_m3\_rental\_flow\_summary\_format.py}):} A booking created with status \texttt{"pending"} can advance to \texttt{"confirmed"} and then \texttt{"completed"}. \texttt{get\_rental\_flow\_summary} tallies \texttt{total\_bookings}, \texttt{pending\_bookings}, \texttt{confirmed\_bookings}, \texttt{completed\_bookings}, and \texttt{cancelled\_bookings}, and \texttt{format\_rental\_flow\_summary} renders those counts in human-readable form.
+  \item \textbf{Overlap edge-case runner (\texttt{run\_booking\_overlap\_edge\_cases}):} Creates a base booking (\texttt{2027-04-10} to \texttt{2027-04-15}), confirms exact overlap rejection (HTTP \texttt{409}), confirms partial overlap rejection (\texttt{2027-04-14} to \texttt{2027-04-18}, HTTP \texttt{409}), cancels the base booking, and confirms rebooking over \texttt{2027-04-10} to \texttt{2027-04-15} (HTTP \texttt{201}), producing \texttt{all\_passed: True}.
+  \item \textbf{Lifecycle edge-case runner (\texttt{run\_booking\_lifecycle\_edge\_cases}):} Creates a base booking (\texttt{2027-06-10} to \texttt{2027-06-15}), evaluates an adjacent booking starting on the end date (\texttt{2027-06-15} to \texttt{2027-06-17}), tests nonexistent \texttt{tool\_id = 999999} and \texttt{renter\_id = 999999}, and tests an invalid status (\texttt{"not\_a\_real\_status"}), producing \texttt{all\_passed: True} across those checks.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Booking-overlap, lifecycle, and edge-case behaviors verified in \texttt{ToolRent}.}
+\label{tab:ch4-booking-cases}
+\begin{tabular}{p{4.3cm}p{4.6cm}p{4.9cm}}
+\toprule
+Scenario & Mechanism Exercised & Verified Behavior \\
+\midrule
+Active exact or partial overlap & \texttt{create\_booking}, \texttt{POST /bookings} & Raises \texttt{BookingConflictError}; HTTP \texttt{409} \\
+Booking cancellation & \texttt{update\_booking\_status(..., "cancelled")} & Releases dates so rebooking can succeed (HTTP \texttt{201}) \\
+Status progression \& summary & \texttt{update\_booking\_status}, \texttt{get\_rental\_flow\_summary} & Supports \texttt{pending} $\rightarrow$ \texttt{confirmed} $\rightarrow$ \texttt{completed} and tallies statuses \\
+Adjacent boundary window & \texttt{run\_booking\_lifecycle\_edge\_cases} & Exercises \texttt{2027-06-15} to \texttt{2027-06-17} adjacent to \texttt{2027-06-10} to \texttt{2027-06-15} \\
+Inverted date bounds & \texttt{CHECK (start\_date <= end\_date)} & Rejected with \texttt{sqlite3.IntegrityError} \\
+Missing tool/renter or bad status & Foreign keys / \texttt{update\_booking\_status} & Rejected (\texttt{IntegrityError} / \texttt{ValueError} / non-2xx HTTP status) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Spatial Scaling Sweep: Parity, Latency, and Speedup}
+
+The primary multi-scale spatial evaluation in Milestone~4 is driven by \texttt{run\_spatial\_scaling\_sweep}, \texttt{run\_m4\_sandbox\_suite}, and \texttt{format\_m4\_evaluation\_summary} in \texttt{src/toolrent/benchmarks.py}, and recorded for \texttt{2026-12-13} on \texttt{main} at tag \texttt{v0.4-m4-spatial-sweep} (commit \texttt{d188eba1})[cite: 1].
+
+\subsection{Experimental Configuration and Dataset Seeding}
+
+For each tool count in \texttt{tool\_counts = [50, 250, 1000]}, \texttt{run\_spatial\_scaling\_sweep} creates a fresh temporary SQLite database (\texttt{spatial\_sweep\_\{count\}.db}), initializes it via \texttt{init\_db}, seeds \texttt{count} synthetic tools via \texttt{seed\_rental\_dataset}, and executes \texttt{run\_spatial\_query\_experiment} with \texttt{center\_lat = 33.7592}, \texttt{center\_lon = -117.9897}, \texttt{radius\_km = 10.0}, and \texttt{iterations = 5}[cite: 1].
+
+In \texttt{seed\_rental\_dataset}, two owners and two renters are inserted first, followed by \texttt{tool\_count} tools whose coordinates advance deterministically as:
+\begin{equation}
+\text{latitude}_i = 33.7592 + 0.001 \cdot i, \qquad
+\text{longitude}_i = -117.9973 - 0.001 \cdot i,
+\end{equation}
+for $i = 0, 1, \dots, \text{tool\_count} - 1$. Because each step shifts latitude by $+0.001^\circ$ and longitude by $-0.001^\circ$, the first \texttt{50} seeded tools yield \texttt{50} matches within the $10.0\,\texttt{km}$ radius around $(33.7592, -117.9897)$, while expanding to \texttt{250} and \texttt{1000} seeded tools increases total table rows and reaches \texttt{66} in-radius matches at both \texttt{250} and \texttt{1,000} tools as higher-index tools extend past the $10.0\,\texttt{km}$ boundary[cite: 1].
+
+\subsection{Result-Set Match Parity Across Scales}
+
+Across all three tool counts (\texttt{50}, \texttt{250}, and \texttt{1000}) in the \texttt{2026-12-13} sweep[cite: 1]:
+\begin{itemize}
+  \item At \texttt{50} tools: unindexed matches = \texttt{50}, indexed matches = \texttt{50}[cite: 1].
+  \item At \texttt{250} tools: unindexed matches = \texttt{66}, indexed matches = \texttt{66}[cite: 1].
+  \item At \texttt{1000} tools: unindexed matches = \texttt{66}, indexed matches = \texttt{66}[cite: 1].
+  \item Across all scales, \texttt{all\_rows\_matched: True}, and \texttt{run\_m4\_sandbox\_suite} reported \texttt{all\_passed: True} and \texttt{spatial\_parity: True}[cite: 1].
+\end{itemize}
+
+This parity confirms that dropping and re-creating \texttt{idx\_tools\_lat\_lon} between the unindexed and indexed timing loops preserved exact match equivalence across every dataset size[cite: 1].
+
+\subsection{Latency and Speedup Ratios Across Scales}
+
+In \texttt{run\_spatial\_query\_experiment}, each iteration measures elapsed wall-clock time via \texttt{time.perf\_counter()} (converted to milliseconds) over the SQL \texttt{BETWEEN} bounding-box query and \texttt{\_haversine\_km(...) <= radius\_km} refinement check. \texttt{format\_m4\_evaluation\_summary} computes the speedup ratio for each scale as:
+\begin{equation}
+\text{Speedup Ratio} = \frac{\text{unindexed\_mean\_ms}}{\text{indexed\_mean\_ms}}.
+\end{equation}
+
+Table~\ref{tab:ch4-spatial-sweep} presents the exact recorded sweep results from your \texttt{Results.md} summary (\texttt{2026-12-13}, tag \texttt{v0.4-m4-spatial-sweep}, commit \texttt{d188eba1})[cite: 1].
+
+\begin{table}[htbp]
+\centering
+\caption{Recorded SQLite spatial scaling sweep results on \texttt{2026-12-13} (\texttt{center\_lat = 33.7592}, \texttt{center\_lon = -117.9897}, \texttt{radius\_km = 10.0}, \texttt{iterations = 5})[cite: 1].}
+\label{tab:ch4-spatial-sweep}
+\begin{tabular}{cccccc}
+\toprule
+Tools & Unindexed Matches & Indexed Matches & Unindexed Mean (ms) & Indexed Mean (ms) & Speedup Ratio \\
+\midrule
+50 & 50 & 50 & 0.057 & 0.058 & 0.993 \\
+250 & 66 & 66 & 0.096 & 0.096 & 1.001 \\
+1000 & 66 & 66 & 0.096 & 0.100 & 0.964 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Across all three scales, mean query latencies stayed under $0.100\,\texttt{ms}$ (\texttt{0.057 ms} to \texttt{0.100 ms}), and speedup ratios hovered right around $1.0\times$ (\texttt{0.993} at 50 tools, \texttt{1.001} at 250 tools, and \texttt{0.964} at 1,000 tools)[cite: 1]. At these modest row counts (\texttt{50} to \texttt{1,000} rows) in a local SQLite database with $5$ iterations per phase, measurement variance and page/cache effects outweigh index pruning gains[cite: 1].
+
+\section{Rental-Flow Benchmarks and Test Suite Stability}
+
+In addition to the M4 spatial scaling sweep, \texttt{src/toolrent/benchmarks.py} and \texttt{tests/} evaluate end-to-end API behavior and rental-flow timing through FastAPI's \texttt{TestClient}.
+
+\subsection{Rental-Flow Baseline and Repeated Benchmark Metrics}
+
+\texttt{measure\_rental\_flow\_baseline} times \texttt{GET /tools/available} (\texttt{search\_latency\_ms}) and \texttt{POST /bookings} (\texttt{booking\_create\_latency\_ms}) via \texttt{time.perf\_counter()} while asserting \texttt{200} and \texttt{201} responses, checking that an overlapping \texttt{POST /bookings} request returns HTTP \texttt{409}, cancelling the booking via \texttt{PATCH /bookings/\{booking\_id\}/status} (\texttt{200}), rebooking the overlapping dates (\texttt{201}), and recording \texttt{conflict\_checks\_passed: True}.
+
+\texttt{run\_repeated\_benchmarks} repeats this flow across \texttt{iterations} runs (rotating across seeded \texttt{tool\_ids}), computes \texttt{conflict\_accuracy = passed\_runs / iterations}, and computes mean and $p_{95}$ latencies for both search and booking creation via \texttt{\_percentile(values, 95)}, formatted by \texttt{format\_benchmark\_report}.
+
+\begin{table}[htbp]
+\centering
+\caption{M3 rental-flow benchmark metrics structure (populate raw per-run values when transcribed from M3 logs).}
+\label{tab:ch4-m3-template}
+\begin{tabular}{p{5.4cm}p{8.4cm}}
+\toprule
+Metric & Recorded Status / Value \\
+\midrule
+\texttt{conflict\_checks\_passed} / \texttt{conflict\_accuracy} & Verified \texttt{True} / \texttt{1.0} in test runs \\
+\texttt{search\_latency\_ms} (baseline) & \texttt{<not recorded in Results.md screenshot>} \\
+\texttt{booking\_create\_latency\_ms} (baseline) & \texttt{<not recorded in Results.md screenshot>} \\
+Repeated search latency mean / $p_{95}$ & \texttt{<not recorded in Results.md screenshot>} \\
+Repeated booking create latency mean / $p_{95}$ & \texttt{<not recorded in Results.md screenshot>} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Full \texttt{pytest} Suite Stability and Timing Guardrails}
+
+At the \texttt{2026-12-13} baseline on \texttt{main} (commit \texttt{d188eba1}, tag \texttt{v0.4-m4-spatial-sweep}), running \texttt{python -m pytest -q} passed \texttt{30 passed, 1 warning} in \texttt{0.94s}[cite: 1]. Across the 12 test modules in \texttt{tests/}, functional and timing checks cover:
+\begin{itemize}
+  \item \texttt{tests/test\_db.py}: Table creation, idempotent \texttt{init\_db}, and foreign-key rejection.
+  \item \texttt{tests/test\_tools.py}: Tool CRUD, unknown owner rejection, haversine distance ordering, zero/negative radius checks, category filtering, availability-aware search after booking and cancellation, and a 250-tool radius search check asserting completion under $500.0\,\texttt{ms}$.
+  \item \texttt{tests/test\_bookings.py}: Booking CRUD, overlap conflicts, cancelled-booking rebooking, inverted date / missing tool rejection, tool/renter booking ordering, and \texttt{is\_tool\_available}.
+  \item \texttt{tests/test\_api.py}: End-to-end \texttt{TestClient} checks across \texttt{/health}, \texttt{/users}, \texttt{/tools}, \texttt{/tools/available}, \texttt{/bookings}, and HTTP \texttt{409} conflict handling.
+  \item \texttt{tests/test\_m3\_*.py} (5 files): Seeded rental-flow baseline (asserting total elapsed time under $5000.0\,\texttt{ms}$), workflow status progression and adjacent dates, summary formatting, repeated mean/$p_{95}$ benchmarks (verifying $p_{95} \ge \text{mean} - 10^{-6}$), and report formatting.
+  \item \texttt{tests/test\_m4\_*.py} (5 files): Booking overlap edge cases, booking lifecycle edge cases, \texttt{run\_m4\_sandbox\_suite}, single-scale spatial experiment parity, multi-scale spatial scaling sweep, and \texttt{format\_m4\_evaluation\_summary}.
+\end{itemize}
+
+\section{Per-Test-File Verification Matrix}
+
+To document the exact verification surface behind the \texttt{30 passed, 1 warning in 0.94s} result reported by \texttt{python -m pytest -q} at tag \texttt{v0.4-m4-spatial-sweep} (commit \texttt{d188eba1}), Table~\ref{tab:ch4-test-matrix} enumerates every test file in \texttt{tests/}, its primary target modules, the key assertions executed, and the specific invariant or edge case verified. All tests execute against isolated temporary SQLite databases created under \texttt{pytest}'s \texttt{tmp\_path} fixture so test state never leaks across files or runs.
+
+\begin{longtable}{p{4.3cm}p{4.2cm}p{5.5cm}}
+\caption{Per-test-file verification matrix across the \texttt{ToolRent} repository (\texttt{tests/}).}
+\label{tab:ch4-test-matrix} \\
+\toprule
+Test File & Target Module(s) / Route(s) & Verified Functions, Edge Cases, and Assertions \\
+\midrule
+\endfirsthead
+\toprule
+Test File & Target Module(s) / Route(s) & Verified Functions, Edge Cases, and Assertions \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\texttt{tests/test\_db.py} & \texttt{toolrent.db.init\_db}, \texttt{SCHEMA} & Verifies creation of \texttt{users}, \texttt{tools}, and \texttt{bookings}; confirms repeated \texttt{init\_db} calls are idempotent; confirms \texttt{PRAGMA foreign\_keys = ON} rejects an unknown \texttt{owner\_id} (\texttt{999}) with \texttt{sqlite3.IntegrityError}. \\
+\midrule
+\texttt{tests/test\_tools.py} & \texttt{toolrent.tools} (\texttt{create\_tool}, \texttt{get\_tool}, \texttt{update\_tool}, \texttt{delete\_tool}, \texttt{search\_tools\_within\_radius}, \texttt{search\_available\_tools\_within\_radius}) & Verifies CRUD persistence and missing-ID lookup (\texttt{None}); rejects unknown \texttt{owner\_id} (\texttt{999}); validates selective field updates and repeated deletes (\texttt{True} then \texttt{False}); checks haversine radius filtering and ascending distance sorting around $(33.7592, -117.9973)$; tests \texttt{radius\_km = 0.0} (exact match only), \texttt{radius\_km = -1.0} (\texttt{ValueError}), and \texttt{category = "Saws"}; asserts a 250-tool search finishes in under $500.0\,\texttt{ms}$; confirms active bookings exclude a tool from available search until cancelled. \\
+\midrule
+\texttt{tests/test\_bookings.py} & \texttt{toolrent.bookings} (\texttt{create\_booking}, \texttt{get\_booking}, \texttt{update\_booking\_status}, \texttt{list\_bookings\_for\_tool}, \texttt{list\_bookings\_for\_renter}, \texttt{is\_tool\_available}) & Verifies default \texttt{"pending"} status and record lookup; raises \texttt{BookingConflictError} on overlapping active bookings; allows rebooking after \texttt{"cancelled"} status update; raises \texttt{sqlite3.IntegrityError} for inverted dates (\texttt{2026-12-20} to \texttt{2026-12-18}) and unknown \texttt{tool\_id} (\texttt{9999}); confirms deterministic \texttt{start\_date ASC, id ASC} ordering for tool and renter lists; verifies \texttt{is\_tool\_available} across open, overlapping, disjoint, and cancelled windows. \\
+\midrule
+\texttt{tests/test\_api.py} & \texttt{toolrent.api} (\texttt{/health}, \texttt{/users}, \texttt{/tools}, \texttt{/tools/available}, \texttt{/bookings}) & Executes full \texttt{TestClient} flow: \texttt{GET /health} (\texttt{200}), \texttt{POST /users} (\texttt{201}), \texttt{POST /tools} (\texttt{201}), \texttt{GET /tools/available} (\texttt{200}), \texttt{POST /bookings} (\texttt{201}), and overlapping \texttt{POST /bookings} mapped to HTTP \texttt{409}. \\
+\midrule
+\texttt{tests/test\_m3\_booking\_workflow.py} & \texttt{toolrent.api}, \texttt{toolrent.benchmarks.get\_rental\_flow\_summary}, \texttt{seed\_rental\_dataset} & Advances a booking through \texttt{pending} $\rightarrow$ \texttt{confirmed} $\rightarrow$ \texttt{completed}; tests an adjacent booking (\texttt{2027-02-03} to \texttt{2027-02-05}); confirms \texttt{get\_rental\_flow\_summary} tallies \texttt{total\_bookings} and \texttt{completed\_bookings == 1}. \\
+\midrule
+\texttt{tests/test\_m3\_rental\_flow.py} & \texttt{toolrent.benchmarks.measure\_rental\_flow\_baseline} & Seeds 25 tools and verifies \texttt{conflict\_checks\_passed is True}, non-negative search and booking creation latencies, and total elapsed time under $5000.0\,\texttt{ms}$. \\
+\midrule
+\texttt{tests/test\_m3\_rental\_flow\_summary\_format.py} & \texttt{toolrent.benchmarks.format\_rental\_flow\_summary} & Creates one pending booking on a 5-tool seeded DB and asserts formatted text includes exact counts for tool ID, total, pending, confirmed, completed, and cancelled bookings. \\
+\midrule
+\texttt{tests/test\_m3\_repeated\_benchmarks.py} & \texttt{toolrent.benchmarks.run\_repeated\_benchmarks} & Seeds 15 tools, executes 3 iterations, verifies \texttt{conflict\_accuracy == 1.0}, and asserts $p_{95} \ge \text{mean} - 10^{-6}$ for both search and booking creation latencies. \\
+\midrule
+\texttt{tests/test\_m3\_repeated\_report.py} & \texttt{toolrent.benchmarks.format\_benchmark\_report} & Confirms formatted repeated benchmark output includes iterations, conflict accuracy, mean latencies, and $p_{95}$ latencies. \\
+\midrule
+\texttt{tests/test\_m3\_seed\_report.py} & \texttt{seed\_rental\_dataset}, \texttt{measure\_rental\_flow\_baseline}, \texttt{format\_benchmark\_report} & Seeds 2 owners, 2 renters, and 20 tools; verifies baseline report contains \texttt{Conflict checks passed: True}, search latency, and booking create latency. \\
+\midrule
+\texttt{tests/test\_m4\_booking\_edge\_cases.py} & \texttt{toolrent.benchmarks.run\_booking\_overlap\_edge\_cases} & Verifies \texttt{exact\_overlap\_rejected}, \texttt{partial\_overlap\_rejected}, \texttt{cancelled\_window\_rebooked}, and \texttt{all\_passed} are all \texttt{True}. \\
+\midrule
+\texttt{tests/test\_m4\_booking\_lifecycle\_edges.py} & \texttt{toolrent.benchmarks.run\_booking\_lifecycle\_edge\_cases} & Verifies \texttt{adjacent\_window\_allowed}, \texttt{missing\_entity\_rejected}, \texttt{invalid\_transition\_rejected}, and \texttt{all\_passed} are all \texttt{True}. \\
+\midrule
+\texttt{tests/test\_m4\_evaluation\_summary.py} & \texttt{toolrent.benchmarks.format\_m4\_evaluation\_summary} & Validates \texttt{all\_passed}, \texttt{spatial\_parity}, \texttt{all\_rows\_matched}, exact speedup ratio calculation (\texttt{0.42 / 0.18}), and Markdown table row formatting. \\
+\midrule
+\texttt{tests/test\_m4\_sandbox\_suite.py} & \texttt{toolrent.benchmarks.run\_m4\_sandbox\_suite} & Runs overlap edges, lifecycle edges, and spatial experiment on 30 seeded tools with 3 iterations; verifies match parity and \texttt{all\_passed is True}. \\
+\midrule
+\texttt{tests/test\_m4\_spatial\_experiment.py} & \texttt{toolrent.benchmarks.run\_spatial\_query\_experiment} & Runs 5 iterations on 50 seeded tools at $(33.7592, -117.9897)$, $10.0\,\texttt{km}$; asserts exact match parity and non-negative mean latencies. \\
+\midrule
+\texttt{tests/test\_m4\_spatial\_scaling\_sweep.py} & \texttt{toolrent.benchmarks.run\_spatial\_scaling\_sweep} & Sweeps \texttt{[25, 100]} tools with 3 iterations; asserts returned list length, tool counts, iteration counts, match parity, and non-negative mean latencies. \\
+\end{longtable}
+
+\section{Step-by-Step Execution Trace of the M4 Sandbox and Scaling Runs}
+
+To make the Milestone~4 baseline fully transparent and auditable, this section traces the exact sequence of operations executed by \texttt{run\_m4\_sandbox\_suite}, \texttt{run\_spatial\_scaling\_sweep}, and \texttt{format\_m4\_evaluation\_summary} during the \texttt{2026-12-13} evaluation anchored at tag \texttt{v0.4-m4-spatial-sweep} (commit \texttt{d188eba1}).
+
+\subsection{Trace of \texttt{run\_m4\_sandbox\_suite}}
+
+When \texttt{run\_m4\_sandbox\_suite} is invoked against a seeded temporary SQLite database and a FastAPI \texttt{TestClient} bound via \texttt{TOOLRENT\_DB\_PATH}, execution proceeds through three sequential stages:
+
+\begin{enumerate}
+  \item \textbf{Stage 1 --- Overlap Edge Cases (\texttt{run\_booking\_overlap\_edge\_cases}):}
+  \begin{enumerate}
+    \item Issues \texttt{POST /bookings} for \texttt{tool\_id} and \texttt{renter\_id} over \texttt{2027-04-10} to \texttt{2027-04-15} and asserts HTTP \texttt{201}, capturing \texttt{booking\_id}.
+    \item Issues a duplicate \texttt{POST /bookings} for \texttt{other\_renter\_id} over the exact same dates (\texttt{2027-04-10} to \texttt{2027-04-15}) and checks that the response is HTTP \texttt{409} (\texttt{exact\_overlap\_rejected = True}).
+    \item Issues a partially overlapping \texttt{POST /bookings} for \texttt{other\_renter\_id} over \texttt{2027-04-14} to \texttt{2027-04-18} and checks that the response is HTTP \texttt{409} (\texttt{partial\_overlap\_rejected = True}).
+    \item Issues \texttt{PATCH /bookings/\{booking\_id\}/status} with \texttt{\{"status": "cancelled"\}} and asserts HTTP \texttt{200}.
+    \item Re-issues \texttt{POST /bookings} for \texttt{other\_renter\_id} over \texttt{2027-04-10} to \texttt{2027-04-15} and checks HTTP \texttt{201} (\texttt{cancelled\_window\_rebooked = True}).
+  \end{enumerate}
+
+  \item \textbf{Stage 2 --- Lifecycle Edge Cases (\texttt{run\_booking\_lifecycle\_edge\_cases}):}
+  \begin{enumerate}
+    \item Issues \texttt{POST /bookings} for \texttt{2027-06-10} to \texttt{2027-06-15} (asserting HTTP \texttt{201}) and captures \texttt{booking\_id}.
+    \item Issues an adjacent \texttt{POST /bookings} for \texttt{other\_renter\_id} over \texttt{2027-06-15} to \texttt{2027-06-17}, verifying the response status lies in \texttt{(200, 201, 409)}.
+    \item Issues \texttt{POST /bookings} with \texttt{tool\_id = 999999} (\texttt{2027-05-01} to \texttt{2027-05-03}) and with \texttt{renter\_id = 999999} (\texttt{2027-05-05} to \texttt{2027-05-07}), confirming both fail with status in \texttt{(400, 404, 422)}.
+    \item Issues \texttt{PATCH /bookings/\{booking\_id\}/status} with \texttt{\{"status": "not\_a\_real\_status"\}}, confirming rejection with status in \texttt{(400, 409, 422)}.
+  \end{enumerate}
+
+  \item \textbf{Stage 3 --- Spatial Experiment Parity Check (\texttt{run\_spatial\_query\_experiment}):}
+  \begin{enumerate}
+    \item Computes bounding-box deltas $\Delta\text{lat}$ and $\Delta\text{lon}$ around $(33.7592, -117.9897)$ for \texttt{radius\_km = 10.0}.
+    \item Executes \texttt{DROP INDEX IF EXISTS idx\_tools\_lat\_lon}, runs \texttt{iterations} timed passes of the \texttt{BETWEEN} bounding-box SQL query plus \texttt{\_haversine\_km} refinement, and records \texttt{unindexed\_match\_count} and \texttt{unindexed\_mean\_ms}.
+    \item Executes \texttt{CREATE INDEX IF NOT EXISTS idx\_tools\_lat\_lon ON tools (latitude, longitude)}, repeats \texttt{iterations} timed passes of the identical query and refinement loop, and records \texttt{indexed\_match\_count} and \texttt{indexed\_mean\_ms}.
+    \item Evaluates \texttt{spatial\_parity = (unindexed\_match\_count == indexed\_match\_count)} and combines it with \texttt{overlap\_edges["all\_passed"]} and \texttt{lifecycle\_edges["all\_passed"]} to produce \texttt{all\_passed: True}.
+  \end{enumerate}
+\end{enumerate}
+
+\subsection{Trace of \texttt{run\_spatial\_scaling\_sweep} and \texttt{format\_m4\_evaluation\_summary}}
+
+For the baseline scaling sweep recorded on \texttt{2026-12-13} at tag \texttt{v0.4-m4-spatial-sweep} (commit \texttt{d188eba1}), \texttt{run\_spatial\_scaling\_sweep} executes the following loop across \texttt{tool\_counts = [50, 250, 1000]}:
+
+\begin{enumerate}
+  \item \textbf{Scale 1 (\texttt{count = 50}):} Creates \texttt{spatial\_sweep\_50.db}, runs \texttt{init\_db}, seeds 50 tools via \texttt{seed\_rental\_dataset}, and runs 5 unindexed and 5 indexed iterations. Recorded output: \texttt{50} unindexed matches, \texttt{50} indexed matches, \texttt{0.057 ms} unindexed mean, \texttt{0.058 ms} indexed mean, speedup ratio \texttt{0.993}.
+  \item \textbf{Scale 2 (\texttt{count = 250}):} Creates \texttt{spatial\_sweep\_250.db}, runs \texttt{init\_db}, seeds 250 tools via \texttt{seed\_rental\_dataset}, and runs 5 unindexed and 5 indexed iterations. Recorded output: \texttt{66} unindexed matches, \texttt{66} indexed matches, \texttt{0.096 ms} unindexed mean, \texttt{0.096 ms} indexed mean, speedup ratio \texttt{1.001}.
+  \item \textbf{Scale 3 (\texttt{count = 1000}):} Creates \texttt{spatial\_sweep\_1000.db}, runs \texttt{init\_db}, seeds 1,000 tools via \texttt{seed\_rental\_dataset}, and runs 5 unindexed and 5 indexed iterations. Recorded output: \texttt{66} unindexed matches, \texttt{66} indexed matches, \texttt{0.096 ms} unindexed mean, \texttt{0.100 ms} indexed mean, speedup ratio \texttt{0.964}.
+  \item \textbf{Aggregation (\texttt{format\_m4\_evaluation\_summary}):} Iterates over the three sweep dictionaries, verifies \texttt{unindexed\_matches == indexed\_matches} on every row (\texttt{all\_rows\_matched = True}), computes \texttt{unindexed\_ms / indexed\_ms} for each scale, and renders the Markdown results table committed to \texttt{Results.md}.
+\end{enumerate}
+
+\section{Synthesis of Empirical Findings}
+
+Taken together, the recorded Milestone~4 evaluation on \texttt{2026-12-13} at tag \texttt{v0.4-m4-spatial-sweep} (commit \texttt{d188eba1}) supports three main conclusions[cite: 1]:
+\begin{enumerate}
+  \item \textbf{Spatial match parity holds across all tested scales:} Indexed and unindexed radius queries returned identical match counts (\texttt{50/50}, \texttt{66/66}, and \texttt{66/66}) with \texttt{all\_rows\_matched: True}, and \texttt{run\_m4\_sandbox\_suite} reported \texttt{all\_passed: True} and \texttt{spatial\_parity: True}[cite: 1].
+  \item \textbf{Booking-overlap and lifecycle rules prevent conflicting reservations:} Overlapping active bookings (\texttt{pending} or \texttt{confirmed}) are rejected with \texttt{BookingConflictError} / HTTP \texttt{409}, cancelled bookings release dates for rebooking, and invalid bounds or missing references are caught.
+  \item \textbf{Sub-millisecond latencies and near-unit speedups characterize small-scale local SQLite sweeps:} Across \texttt{50}, \texttt{250}, and \texttt{1000} tools with $5$ iterations per scale, mean query latencies stayed below $0.100\,\texttt{ms}$ (\texttt{0.057 ms} to \texttt{0.100 ms}) and speedup ratios hovered near $1.0\times$ (\texttt{0.993}, \texttt{1.001}, and \texttt{0.964}), where measurement variance and page/cache effects outweigh index pruning gains[cite: 1].
+\end{enumerate}
 
 \chapter{Discussion}
 % Interpret the findings, trade-offs, and experimental limitations.
