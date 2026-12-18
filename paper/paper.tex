@@ -893,7 +893,93 @@ Taken together, the recorded Milestone~4 evaluation on \texttt{2026-12-13} at ta
 \end{enumerate}
 
 \chapter{Discussion}
-% Interpret the findings, trade-offs, and experimental limitations.
+
+The empirical results from Milestone~4 on \texttt{main} at tag \texttt{v0.4-m4-spatial-sweep} (commit \texttt{d188eba1}) show that \texttt{ToolRent} maintains exact spatial match parity across tested scales and enforces booking-overlap constraints across conflict, cancellation, and lifecycle scenarios, while operating in a sub-millisecond local SQLite regime where speedup ratios sit near $1.0\times$ (\texttt{0.993}, \texttt{1.001}, and \texttt{0.964})[cite: 1]. Rather than viewing near-unit speedups as a flaw in the harness, these findings highlight how embedded storage, dataset geometry, and measurement scale shape real-world trade-offs in a local peer-to-peer tool-sharing prototype.
+
+This chapter interprets the observed latency and speedup behavior across dataset sizes, examines the design trade-offs linking spatial queries, temporal booking rules, and HTTP responses, outlines threats to validity and limitations of the current prototype, and identifies concrete directions for future system evolution.
+
+\section{Interpreting Near-Unit Speedups and Sub-Millisecond Latencies}
+
+Across the Milestone~4 spatial scaling sweep (\texttt{tool\_counts = [50, 250, 1000]}, center $(33.7592, -117.9897)$, search radius $10.0\,\texttt{km}$, and $5$ iterations per scale on temporary SQLite databases), mean spatial query latencies stayed below $0.100\,\texttt{ms}$ (\texttt{0.057 ms} vs. \texttt{0.058 ms} at 50 tools; \texttt{0.096 ms} vs. \texttt{0.096 ms} at 250 tools; \texttt{0.096 ms} vs. \texttt{0.100 ms} at 1,000 tools), yielding speedup ratios of \texttt{0.993}, \texttt{1.001}, and \texttt{0.964}[cite: 1]. Several structural and experimental mechanisms account for why indexing produced negligible speedup—and slight variation around $1.0\times$—under these conditions.
+
+\subsection{Sub-Millisecond Execution and Cache Residency}
+
+When an application uses an embedded database such as SQLite on a local machine, queries avoid inter-process serialization or network round trips and read directly from in-memory page caches and local storage. At catalog sizes of $50$, $250$, and $1,000$ rows, a table is compact enough that scanning or bounding-box querying takes tens of microseconds rather than tens or hundreds of milliseconds[cite: 1].
+
+In a sub-millisecond regime ($0.057\,\texttt{ms}$ to $0.100\,\texttt{ms}$), small fluctuations caused by timer resolution, Python loop iteration overhead, background OS scheduling, and warm versus cold page states can shift mean latencies by a few microseconds[cite: 1]. With only $5$ iterations per phase in the baseline sweep, minor run-to-run jitter is large relative to the tiny absolute time difference between unindexed and indexed passes, producing speedup ratios clustered tightly around unity (\texttt{0.993}, \texttt{1.001}, and \texttt{0.964})[cite: 1].
+
+\subsection{Coordinate Progression and Match Count Saturation}
+
+A second nuance comes from how \texttt{seed\_rental\_dataset} in \texttt{src/toolrent/benchmarks.py} generates synthetic tool locations. Starting from $(33.7592, -117.9973)$, each seeded tool $i \in \{0, \dots, \text{tool\_count}-1\}$ steps by $+0.001^\circ$ in latitude and $-0.001^\circ$ in longitude. Each step shifts position diagonally by roughly $0.15\,\texttt{km}$.
+
+Consequently, increasing \texttt{tool\_count} from \texttt{50} to \texttt{250} increases matched tools within the $10.0\,\texttt{km}$ radius around $(33.7592, -117.9897)$ from \texttt{50} to \texttt{66}, whereas increasing \texttt{tool\_count} further from \texttt{250} to \texttt{1000} keeps the matched count at \texttt{66} because additional tools fall outside the $10.0\,\texttt{km}$ radius[cite: 1]. Thus, growing the table from $250$ to $1,000$ rows enlarges the underlying table without adding new in-radius matches, while both paths still filter candidates through \texttt{\_haversine\_km(...) <= radius\_km}.
+
+\subsection{Co-Existence of \texttt{idx\_tools\_location} and \texttt{idx\_tools\_lat\_lon}}
+
+Inspecting \texttt{src/toolrent/db.py} alongside \texttt{src/toolrent/benchmarks.py} reveals an important implementation detail for interpreting index experiments. \texttt{SCHEMA} in \texttt{src/toolrent/db.py} declares six secondary indexes during \texttt{init\_db}, including \texttt{idx\_tools\_location ON tools(latitude, longitude)}. Meanwhile, \texttt{run\_spatial\_query\_experiment} in \texttt{src/toolrent/benchmarks.py} explicitly runs \texttt{DROP INDEX IF EXISTS idx\_tools\_lat\_lon} before the unindexed timing loop and \texttt{CREATE INDEX IF NOT EXISTS idx\_tools\_lat\_lon ON tools (latitude, longitude)} before the indexed timing loop.
+
+Because \texttt{idx\_tools\_location} is already created by \texttt{init\_db} and is not dropped by \texttt{run\_spatial\_query\_experiment}, SQLite may already have a composite coordinate index available when \texttt{idx\_tools\_lat\_lon} is dropped. Highlighting this distinction prevents over-interpreting the unindexed phase as completely devoid of any coordinate index and shows why inspecting SQLite's query plan is valuable when analyzing index selection.
+
+\section{Correctness Guarantees and Architectural Trade-Offs}
+
+In a local tool-sharing platform, returning fast search results is only useful if spatial queries agree on matching items and booking validation prevents conflicting reservations on physical equipment. Across all tested scenarios at \texttt{v0.4-m4-spatial-sweep}, correctness invariants held reliably: \texttt{run\_m4\_sandbox\_suite} reported \texttt{all\_passed: True} and \texttt{spatial\_parity: True}, \texttt{run\_spatial\_scaling\_sweep} reported \texttt{all\_rows\_matched: True} across \texttt{50}, \texttt{250}, and \texttt{1000} tools, and \texttt{python -m pytest -q} passed \texttt{30 passed, 1 warning in 0.94s}[cite: 1].
+
+\subsection{Two-Stage Spatial Filtering vs. Application-Level Radius Search}
+
+\texttt{ToolRent} exercises spatial proximity in two complementary ways across its modules:
+\begin{itemize}
+  \item In \texttt{src/toolrent/tools.py}, \texttt{search\_tools\_within\_radius} queries \texttt{SELECT * FROM tools} (optionally filtered by \texttt{category = ?}), evaluates \texttt{haversine\_km} ($\texttt{EARTH\_RADIUS\_KM} = 6371.0$) for each candidate row, filters by \texttt{dist <= radius\_km}, rounds \texttt{distance\_km} to four decimal places, and sorts results by ascending distance. \texttt{search\_available\_tools\_within\_radius} then filters those spatial candidates using \texttt{is\_tool\_available}.
+  \item In \texttt{src/toolrent/benchmarks.py}, \texttt{run\_spatial\_query\_experiment} applies a coarse latitude/longitude bounding box via SQL \texttt{BETWEEN} using \texttt{lat\_delta} and \texttt{lon\_delta} derived from \texttt{radius\_km}, followed by exact spherical distance filtering via \texttt{\_haversine\_km(...) <= radius\_km}.
+\end{itemize}
+
+Pairing a coarse coordinate filter with an exact great-circle distance check avoids corner over-inclusion from rectangular bounds while preserving exact match parity between unindexed and indexed passes (\texttt{all\_rows\_matched: True})[cite: 1].
+
+\subsection{Inclusive Booking Overlap, Status Lifecycle, and HTTP Error Semantics}
+
+For reservations, \texttt{src/toolrent/bookings.py} defines four valid statuses (\texttt{"pending"}, \texttt{"confirmed"}, \texttt{"cancelled"}, and \texttt{"completed"}) and treats \texttt{"pending"} and \texttt{"confirmed"} as active statuses that block conflicting bookings on the same \texttt{tool\_id}. Both \texttt{create\_booking} and \texttt{is\_tool\_available} check whether an active booking satisfies \texttt{start\_date <= ? AND end\_date >= ?} with parameters \texttt{(tool\_id, end\_date, start\_date)}.
+
+This design creates clear, predictable trade-offs:
+\begin{itemize}
+  \item \textbf{Conflict prevention and cancellation release:} Overlapping active bookings raise \texttt{BookingConflictError} (a subclass of \texttt{ValueError}) and map to HTTP \texttt{409} in \texttt{src/toolrent/api.py}, whereas marking a booking \texttt{"cancelled"} removes it from active status checks so subsequent bookings over those dates can succeed.
+  \item \textbf{Inclusive boundary dates:} Because both inequalities are inclusive (\texttt{<=} and \texttt{>=}), bookings sharing an endpoint date are treated as overlapping by the SQL predicate, making boundary behavior explicit and testable.
+  \item \textbf{Layered validation and error translation:} Schema constraints (\texttt{PRAGMA foreign\_keys = ON}, \texttt{CHECK (status IN ...)}, and \texttt{CHECK (start\_date <= end\_date)}) catch invalid data at the SQLite layer, while \texttt{api.py} translates \texttt{ValueError} (conflict/overlap $\rightarrow$ \texttt{409}, other $\rightarrow$ \texttt{400}) and \texttt{sqlite3.IntegrityError} ($\rightarrow$ \texttt{404}) into explicit HTTP responses.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{Summary of architectural trade-offs across \texttt{ToolRent} subsystems.}
+\label{tab:ch5-tradeoffs}
+\begin{tabular}{p{3.6cm}p{4.8cm}p{5.4cm}}
+\toprule
+Subsystem & \texttt{ToolRent} Design Choice & Practical Trade-Off \\
+\midrule
+Spatial Sweep Harness & SQL \texttt{BETWEEN} + \texttt{\_haversine\_km} across \texttt{[50, 250, 1000]} tools, $5$ iterations & Sub-millisecond times ($0.057\text{--}0.100\,\texttt{ms}$) and speedups near $1.0\times$ (\texttt{0.993}, \texttt{1.001}, \texttt{0.964}) with exact parity[cite: 1] \\
+Coordinate Indexes & \texttt{idx\_tools\_location} in \texttt{db.py}; \texttt{idx\_tools\_lat\_lon} toggled in \texttt{benchmarks.py} & Maintains result parity; requires \texttt{EXPLAIN QUERY PLAN} to confirm index selection \\
+Booking Overlap Rule & Active statuses (\texttt{pending}, \texttt{confirmed}) with inclusive \texttt{<=} / \texttt{>=} & Blocks overlapping and boundary-touching active bookings; frees dates on cancellation \\
+FastAPI Error Layer & \texttt{409} on overlap/conflict, \texttt{400} on other \texttt{ValueError}, \texttt{404} on \texttt{IntegrityError} & Clear client status codes; maps integrity/check errors to \texttt{404} in \texttt{POST /bookings} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Limitations and Threats to Validity}
+
+Several limitations and threats to validity bound what can be claimed from the Milestone~4 baseline:
+\begin{enumerate}
+  \item \textbf{Small dataset sizes and low iteration counts:} The spatial scaling sweep tested \texttt{50}, \texttt{250}, and \texttt{1000} tools with $5$ iterations per scale on temporary SQLite databases[cite: 1]. Larger catalogs (tens or hundreds of thousands of rows), larger iteration counts, or cold disk caches could alter relative latency and speedup behavior.
+  \item \textbf{Synthetic spatial geometry:} \texttt{seed\_rental\_dataset} generates coordinates along a deterministic linear step in latitude and longitude rather than realistic uneven neighborhood density, multi-city clusters, or arbitrary query radii.
+  \item \textbf{Single-process execution and concurrency scope:} Benchmarks and \texttt{pytest} tests run locally in a single Python process using temporary SQLite files and FastAPI's \texttt{TestClient}. Multi-client concurrency, simultaneous booking race conditions, network transport overhead, and connection pooling were not stress-tested in the M4 sweep.
+  \item \textbf{Status transitions and date representation:} \texttt{update\_booking\_status} checks whether a status belongs to \texttt{\_VALID\_STATUSES} rather than enforcing a restricted transition graph, and \texttt{start\_date} / \texttt{end\_date} are stored as \texttt{TEXT} strings constrained by \texttt{CHECK (start\_date <= end\_date)} rather than typed date or timestamp values.
+  \item \textbf{Minor test suite warning:} Running \texttt{python -m pytest -q} at the M4 baseline reported \texttt{30 passed, 1 warning in 0.94s}[cite: 1], indicating a non-failing test or dependency warning worth inspecting and resolving during ongoing maintenance.
+\end{enumerate}
+
+\section{Directions for Future Work}
+
+Building on the \texttt{v0.4-m4-spatial-sweep} baseline (commit \texttt{d188eba1})[cite: 1], future iterations of \texttt{ToolRent} can extend this research testbed in several focused ways:
+\begin{itemize}
+  \item \textbf{Larger scales, higher iteration counts, and query plan inspection:} Expand \texttt{run\_spatial\_scaling\_sweep} to larger tool and booking counts with more iterations, inspect SQLite \texttt{EXPLAIN QUERY PLAN} outputs across \texttt{idx\_tools\_location} and \texttt{idx\_tools\_lat\_lon}, and compare application-level and SQL-level spatial filtering paths.
+  \item \textbf{Richer spatial and booking workloads:} Evaluate varied geographic distributions, multiple radii, concurrent booking creation attempts against active reservations, and stricter booking lifecycle or date-validation rules.
+  \item \textbf{Continued auditability:} Maintain automated \texttt{pytest} checks, feature-branch \texttt{--no-ff} merges, milestone tags, \texttt{AGENT-LOG.md} entries, and \texttt{ToolRent.wiki} records so every subsequent experiment remains reproducible.
+\end{itemize}
 
 \chapter{Conclusion and Future Work}
 % Summarize what is settled and outline next steps.
